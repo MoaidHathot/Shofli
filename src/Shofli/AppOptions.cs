@@ -1,0 +1,191 @@
+using System.Globalization;
+using Shofli.Terminal;
+
+namespace Shofli;
+
+internal sealed record AppOptions
+{
+    public const string DefaultModel = "gpt-6.3-astra";
+    public const string DefaultEffort = "xhigh";
+    public const string DefaultReplay = "Zakira.Replay@0.17.4";
+
+    public string? Url { get; init; }
+    public string? Question { get; init; }
+    public string Model { get; init; } = DefaultModel;
+    public string Effort { get; init; } = DefaultEffort;
+    public int Moments { get; init; } = 8;
+    public int Frames { get; init; } = 24;
+    public bool SpeechToText { get; init; }
+    public string? Captions { get; init; }
+    public string? CookiesFromBrowser { get; init; }
+    public string? Cookies { get; init; }
+    public bool Fresh { get; init; }
+    public string Replay { get; init; } = DefaultReplay;
+    public string? Output { get; init; }
+    public bool Json { get; init; }
+    public bool Plain { get; init; }
+    public string? Theme { get; init; }
+    public string Image { get; init; } = "auto";
+    public string Color { get; init; } = "auto";
+    public bool Ascii { get; init; }
+    public bool NoMotion { get; init; }
+    public bool NoMouse { get; init; }
+    public CellPixels? CellSize { get; init; }
+    public int Fps { get; init; } = 30;
+    public bool ListModels { get; init; }
+    public bool Doctor { get; init; }
+    public bool Demo { get; init; }
+    public bool Version { get; init; }
+    public bool Help { get; init; }
+    public string? Snapshot { get; init; }
+    public int? Width { get; init; }
+    public int? Height { get; init; }
+    public double? Time { get; init; }
+
+    public DisplayOptions Display => new(Color, Image, Ascii, NoMotion, Plain || Json, NoMouse, CellSize, Fps);
+
+    public static AppOptions Parse(string[] args) => Parse(args, Environment.GetEnvironmentVariable);
+
+    internal static AppOptions Parse(string[] args, Func<string, string?> environment)
+    {
+        var options = new AppOptions
+        {
+            Model = NonEmpty(environment("SHOFLI_MODEL")) ?? DefaultModel,
+            Effort = NonEmpty(environment("SHOFLI_REASONING")) ?? DefaultEffort,
+            Replay = NonEmpty(environment("SHOFLI_REPLAY")) ?? DefaultReplay
+        };
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            string Value()
+            {
+                if (i + 1 >= args.Length || (args[i + 1].StartsWith("--", StringComparison.Ordinal) && args[i + 1].Length > 2))
+                    throw new ArgumentException($"{arg} needs a value. Try --help.");
+                return args[++i];
+            }
+            int Number(int min, int max)
+            {
+                var text = Value();
+                if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) || value < min || value > max)
+                    throw new ArgumentException($"{arg} must be a number between {min} and {max}.");
+                return value;
+            }
+            string OneOf(params string[] allowed)
+            {
+                var text = Value().ToLowerInvariant();
+                if (!allowed.Contains(text))
+                    throw new ArgumentException($"{arg} must be one of: {string.Join(", ", allowed)}.");
+                return text;
+            }
+            options = arg switch
+            {
+                "-h" or "--help" or "-?" or "/?" => options with { Help = true },
+                "-v" or "--version" => options with { Version = true },
+                "-q" or "--question" or "--ask" => options with { Question = Value() },
+                "-m" or "--model" => options with { Model = Value() },
+                "-r" or "--reasoning" or "--effort" => options with { Effort = OneOf("none", "low", "medium", "high", "xhigh", "max") },
+                "--moments" => options with { Moments = Number(5, 10) },
+                "--frames" => options with { Frames = Number(4, 120) },
+                "--stt" or "--transcribe" => options with { SpeechToText = true },
+                "--captions" => options with { Captions = Value() },
+                "--cookies-from-browser" or "--browser-auth" => options with { CookiesFromBrowser = Value() },
+                "--cookies" => options with { Cookies = Value() },
+                "--fresh" or "--no-cache" => options with { Fresh = true },
+                "--replay" => options with { Replay = Value() },
+                "-o" or "--output" => options with { Output = Value() },
+                "--json" => options with { Json = true },
+                "--plain" => options with { Plain = true },
+                "--theme" => options with { Theme = OneOf(Rendering.Theme.All.Select(t => t.Name.ToLowerInvariant()).ToArray()) },
+                "--image" => options with { Image = OneOf("auto", "sixel", "blocks") },
+                "--color" => options with { Color = OneOf("auto", "truecolor", "256", "16", "none") },
+                "--ascii" => options with { Ascii = true },
+                "--no-motion" => options with { NoMotion = true },
+                "--no-mouse" => options with { NoMouse = true },
+                "--cell-size" => CellPixels.TryParse(Value(), out var size) ? options with { CellSize = size }
+                    : throw new ArgumentException("--cell-size must look like 10x20."),
+                "--fps" => options with { Fps = Number(1, 60) },
+                "--list-models" or "--models" => options with { ListModels = true },
+                "--doctor" => options with { Doctor = true },
+                "--demo" => options with { Demo = true },
+                "--snapshot" => options with { Snapshot = OneOf("intake", "watching", "results", "failed") },
+                "--width" => options with { Width = Number(20, 400) },
+                "--height" => options with { Height = Number(8, 200) },
+                "--time" => options with { Time = Number(0, 3600) },
+                "--" => options,
+                _ when arg.StartsWith('-') && arg.Length > 1 && !File.Exists(arg) => throw new ArgumentException($"Unknown option {arg}. Try --help."),
+                _ => Add(positional, arg, options)
+            };
+        }
+        if (positional.Count > 0)
+            options = options with { Url = positional[0] };
+        if (positional.Count > 1)
+        {
+            var question = string.Join(' ', positional.Skip(1));
+            options = options with { Question = options.Question is null ? question : $"{options.Question} {question}" };
+        }
+        return options;
+    }
+
+    private static AppOptions Add(List<string> positional, string value, AppOptions options)
+    {
+        positional.Add(value);
+        return options;
+    }
+
+    private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    public const string Usage = """
+        Shofli - I watch videos so you don't have to.
+
+        Usage:
+          shofli                               open the interactive card: paste a link, ask, GO
+          shofli <video> [question...]         watch it right away (the rest of the words are the question)
+          dnx Shofli -- <video> [question...]  run it without installing
+
+        <video> is a YouTube link, any video page yt-dlp understands, or a local video file.
+
+        Brains (GitHub Copilot, signed-in account):
+          -m, --model <id>                 model id or name (default: gpt-6.3-astra; env SHOFLI_MODEL)
+          -r, --reasoning <effort>         none|low|medium|high|xhigh|max (default: xhigh; env SHOFLI_REASONING)
+          -q, --question <text>            the question to answer
+              --moments <5-10>             how many key moments to pick (default: 8)
+              --list-models                list your Copilot models and their reasoning efforts
+
+        Eyes (Zakira.Replay):
+              --frames <n>                 baseline frames to extract (default: 24)
+              --stt                        transcribe locally when there are no captions (slow, downloads Whisper)
+              --captions <langs>           caption languages, e.g. en,en-orig
+              --cookies-from-browser <b>   for age-gated or members-only videos (edge, chrome, firefox)
+              --cookies <file>             Netscape cookies file
+              --fresh                      ignore Zakira.Replay's cache
+              --replay <package>           Zakira.Replay package (default: Zakira.Replay@0.17.4; env SHOFLI_REPLAY)
+
+        Output:
+          -o, --output <path>              also save the report here (.md or .json)
+              --plain                      no animations: progress on stderr, Markdown report on stdout
+              --json                       no animations: the result as JSON on stdout
+
+        Looks:
+              --theme <name>               matinee|popcorn|synthwave|noir
+              --image auto|sixel|blocks    how to draw frames (default: auto-detect Sixel)
+              --color auto|truecolor|256|16|none
+              --ascii                      ASCII drawing characters only
+              --no-motion                  keep it still
+              --no-mouse                   don't capture the mouse
+              --cell-size <WxH>            override the terminal cell size in pixels (Sixel)
+              --fps <1-60>                 frame cap (default: 30)
+              --demo                       a scripted show: no network, no tokens
+
+              --doctor                     check .NET, Copilot sign-in, the model, Zakira.Replay and yt-dlp/ffmpeg
+                                           (add --json for machine-readable results)
+          -v, --version
+          -h, --help
+
+        Examples:
+          shofli https://youtu.be/jNQXAC9IVRw
+          shofli https://www.youtube.com/watch?v=jNQXAC9IVRw "what animal is in it?"
+          shofli talk.mp4 -q "what did they announce?" -m claude-opus-5.5 -r high
+          dnx Shofli -- https://youtu.be/... --plain > summary.md
+        """;
+}

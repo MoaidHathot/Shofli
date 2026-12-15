@@ -1,0 +1,150 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace Shofli.Watching;
+
+internal sealed record ReplayOptions
+{
+    public string Package { get; init; } = "Zakira.Replay@0.17.4";
+    public int Frames { get; init; } = 24;
+    public bool Fresh { get; init; }
+    public bool SpeechToText { get; init; }
+    public string? CaptionLanguages { get; init; }
+    public string? CookiesFromBrowser { get; init; }
+    public string? CookiesFile { get; init; }
+}
+
+internal sealed record ReplayCommandResult(int ExitCode, string StandardOutput, IReadOnlyList<string> ErrorTail)
+{
+    public JsonDocument? TryParseJson()
+    {
+        // The JSON document is the last thing on stdout; anything before it is noise.
+        var text = StandardOutput;
+        var start = text.IndexOf('{');
+        while (start >= 0)
+        {
+            try
+            {
+                return JsonDocument.Parse(text[start..], new JsonDocumentOptions { AllowTrailingCommas = true });
+            }
+            catch (JsonException)
+            {
+                start = text.IndexOf('{', start + 1);
+            }
+        }
+        return null;
+    }
+}
+
+// Drives the pinned Zakira.Replay CLI through `dotnet dnx`, with an argument list and no
+// shell, so characters such as & in URLs are never re-parsed.
+internal sealed class ReplayRunner(ReplayOptions options)
+{
+    public ReplayOptions Options { get; } = options;
+
+    // Unless configured otherwise, Zakira.Replay keeps runs under <cwd>/runs. A fixed working
+    // directory keeps those runs (and their cache) in one place wherever Shofli is started, and
+    // keeps a project's global.json from choosing the SDK that runs dnx.
+    public static string WorkingDirectory()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
+        var directory = Path.Combine(string.IsNullOrEmpty(root) ? Path.GetTempPath() : root, "Shofli");
+        Directory.CreateDirectory(directory);
+        return directory;
+    }
+
+    public string Describe(IEnumerable<string> arguments) =>
+        $"dotnet dnx {Options.Package} --yes -- {string.Join(' ', arguments.Select(Quote))}";
+
+    public IReadOnlyList<string> AnalyzeArguments(VideoSource source, string correlationId)
+    {
+        var arguments = new List<string>
+        {
+            "analyze", source.Original, "--output-format", "json", "--verbose", "--sheet",
+            "--frames", Options.Frames.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "--allow-media-download", Options.Fresh ? "--force" : "--cache", "--correlation-id", correlationId
+        };
+        if (Options.SpeechToText) arguments.Add("--stt");
+        if (!string.IsNullOrWhiteSpace(Options.CaptionLanguages)) arguments.AddRange(["--caption-languages", Options.CaptionLanguages]);
+        if (!string.IsNullOrWhiteSpace(Options.CookiesFromBrowser)) arguments.AddRange(["--cookies-from-browser", Options.CookiesFromBrowser]);
+        if (!string.IsNullOrWhiteSpace(Options.CookiesFile)) arguments.AddRange(["--cookies", Options.CookiesFile]);
+        return arguments;
+    }
+
+    public IReadOnlyList<string> FramesArguments(string runId, IEnumerable<double> seconds)
+    {
+        var at = string.Join(',', seconds.Select(s => s.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)));
+        var arguments = new List<string>
+        {
+            "frames", "--run-id", runId, "--at", at, "--max-edge", "960", "--output-format", "json", "--verbose",
+            "--allow-media-download"
+        };
+        if (!string.IsNullOrWhiteSpace(Options.CookiesFromBrowser)) arguments.AddRange(["--browser-auth", Options.CookiesFromBrowser]);
+        if (!string.IsNullOrWhiteSpace(Options.CookiesFile)) arguments.AddRange(["--cookies", Options.CookiesFile]);
+        return arguments;
+    }
+
+    public async Task<ReplayCommandResult> RunAsync(IReadOnlyList<string> arguments, Action<string>? onLog,
+        CancellationToken cancellationToken)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = WorkingDirectory(),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        foreach (var argument in new[] { "dnx", Options.Package, "--yes", "--" }.Concat(arguments))
+            start.ArgumentList.Add(argument);
+        start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en-US";
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["NO_COLOR"] = "1";
+
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            process.Start();
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new InvalidOperationException("Couldn't start `dotnet`. Shofli needs the .NET SDK on PATH to run Zakira.Replay through dnx.", ex);
+        }
+        process.StandardInput.Close();
+        var tail = new Queue<string>();
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = Task.Run(async () =>
+        {
+            while (await process.StandardError.ReadLineAsync(cancellationToken) is { } line)
+            {
+                if (line.Length == 0)
+                    continue;
+                lock (tail)
+                {
+                    tail.Enqueue(line);
+                    if (tail.Count > 40) tail.Dequeue();
+                }
+                onLog?.Invoke(line);
+            }
+        }, cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+            await Task.WhenAll(stdout, stderr);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+            throw;
+        }
+        lock (tail)
+            return new ReplayCommandResult(process.ExitCode, stdout.Result, [.. tail]);
+    }
+
+    private static string Quote(string value) => value.Contains(' ') || value.Contains('&') ? $"\"{value}\"" : value;
+}

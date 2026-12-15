@@ -1,0 +1,258 @@
+using Shofli.Imaging;
+using Shofli.Rendering;
+using Shofli.Watching;
+
+namespace Shofli.Ui;
+
+internal sealed class SceneContext
+{
+    public required UiState State { get; init; }
+    public required Avatar Avatar { get; set; }
+    public required Confetti Confetti { get; init; }
+    public required string Version { get; init; }
+    public Theme Theme { get; set; } = Theme.All[0];
+    public double Time { get; set; }
+    public bool NativeImages { get; set; }
+    public bool Snapshot { get; set; }
+    public bool Mouse { get; set; } = true;
+
+    public Rgb Paper => Rgb.Lerp(Theme.Surface, Theme.Background, 0.35);
+
+    // A photo: a native Sixel placement when the terminal supports it, quadrant blocks otherwise.
+    public void Image(Canvas c, Rect area, RgbImage image)
+    {
+        if (area.Width < 2 || area.Height < 1)
+            return;
+        if (NativeImages && !c.Ascii)
+        {
+            c.Fill(area, Paper);
+            c.Images.Add(new ImagePlacement(area.X, area.Y, area.Width, area.Height, image));
+        }
+        else
+            BlockImage.Draw(c, area, image, Paper);
+    }
+
+    public bool Hovered(string id, int index = -1) => State.HoverId == id && (index < 0 || State.HoverIndex == index);
+}
+
+internal readonly record struct Layout(Rect Card, bool Spacious, bool Compact)
+{
+    public static Layout For(Canvas c)
+    {
+        var spacious = c.Width >= 104 && c.Height >= 34;
+        var compact = c.Width < 76 || c.Height < 24;
+        var width = Math.Min(spacious ? 132 : 118, c.Width - (spacious ? 4 : 2));
+        var height = Math.Min(spacious ? 40 : 34, c.Height - 3);
+        var x = (c.Width - width) / 2;
+        var y = Math.Max(0, (c.Height - height - 2) / 2);
+        return new Layout(new Rect(x, y, Math.Max(10, width), Math.Max(8, height)), spacious, compact);
+    }
+}
+
+internal static class IntakeScene
+{
+    private static readonly string[] Idle =
+    [
+        "Feed me a link. I'm starving.",
+        "I watch it. You take the credit.",
+        "Long video? Perfect. I have nowhere to be.",
+        "Paste a link. The popcorn's on me.",
+        "Ask me anything about it. I take notes. Sassy ones.",
+        "I skip the sponsor segments. Professionally.",
+        "Two hour keynote? Hold my popcorn."
+    ];
+
+    public static string Line(SceneContext ctx)
+    {
+        var state = ctx.State;
+        if (state.IntakeError is { } error && ctx.Time - state.IntakeErrorAt < 6)
+            return error;
+        if (!state.Url.IsEmpty && VideoSource.TryParse(state.Url.Text, out var source, out _))
+            return source.Kind switch
+            {
+                SourceKind.YouTube => state.Question.IsEmpty ? "Ooh, YouTube. Got a question for me, or just the vibes?" : "Ready when you are, boss.",
+                SourceKind.LocalFile => "A local file? Indie cinema. Respect.",
+                _ => "Not YouTube, but I'll give it a shot."
+            };
+        if (!state.Url.IsEmpty)
+            return "Hmm, that doesn't look like a link yet...";
+        return Idle[(int)(ctx.Time / 5.5) % Idle.Length];
+    }
+
+    public static void Render(Canvas c, SceneContext ctx)
+    {
+        var theme = ctx.Theme;
+        var time = ctx.Time;
+        var state = ctx.State;
+        Widgets.Backdrop(c, theme, time, ctx.Snapshot);
+        var layout = Layout.For(c);
+        var card = layout.Card;
+        var paper = ctx.Paper;
+        Widgets.Card(c, card, theme, time, "01", "Shofli", "SHOFLI", paper);
+
+        var urlValid = state.Url.IsEmpty || VideoSource.TryParse(state.Url.Text, out _, out _);
+        var hoverGo = ctx.Hovered("go");
+        ctx.Avatar.Excited = hoverGo || (state.Focus == 2 && !state.Url.IsEmpty);
+        var focusLook = state.Focus switch
+        {
+            0 => new System.Numerics.Vector2(0.9f, 0.55f),
+            1 => new System.Numerics.Vector2(0.9f, 0.8f),
+            2 => new System.Numerics.Vector2(0.8f, 1f),
+            _ => new System.Numerics.Vector2(0.5f, 0.4f)
+        };
+        ctx.Avatar.Focus = time - Math.Max(state.Url.ChangedAt, state.Question.ChangedAt) < 2.5 || hoverGo ? focusLook
+            : System.Numerics.Vector2.Zero;
+        ctx.Avatar.SetMood(!state.Url.IsEmpty && urlValid ? Mood.Eager : Mood.Idle, time);
+
+        // Fields and the button always fit; the title block, tips and breadcrumb take what's left.
+        var contentTop = card.Y + 4;
+        var breadcrumb = card.Height >= 26;
+        var contentBottom = breadcrumb ? card.Bottom - 3 : card.Bottom - 1;
+        var rows = contentBottom - contentTop;
+        const int formRows = 14;
+        var titleRows = rows >= formRows + 9 ? 9 : rows >= formRows + 6 ? 6 : rows >= formRows + 2 ? 2 : 0;
+        int fieldX, fieldWidth, y;
+        if (!layout.Compact)
+        {
+            var avatarWidth = layout.Spacious ? 34 : 26;
+            var avatarHeight = Math.Min(layout.Spacious ? 15 : 11, Math.Max(6, rows - 6));
+            var avatar = new Rect(card.X + 4, contentTop, avatarWidth, avatarHeight);
+            ctx.Avatar.Draw(c, avatar, theme, time, paper);
+            var bubbleRows = Math.Min(layout.Spacious ? 5 : 4, contentBottom - avatar.Bottom - 1);
+            var bubble = new Rect(card.X + 4, avatar.Bottom + 1, avatarWidth, bubbleRows);
+            if (bubbleRows >= 3)
+                Widgets.Bubble(c, bubble, Line(ctx), theme, paper, Math.Clamp((time % 5.5) / 0.9, 0, 1), tailLeft: false);
+            if (layout.Spacious && contentBottom - bubble.Bottom >= 7)
+                Tips(c, new Rect(card.X + 4, bubble.Bottom + 1, avatarWidth, contentBottom - bubble.Bottom - 1), theme);
+            fieldX = avatar.Right + 5;
+            fieldWidth = card.Right - 5 - fieldX;
+        }
+        else
+        {
+            fieldX = card.X + 3;
+            fieldWidth = card.Width - 6;
+        }
+        y = contentTop;
+        var reveal = ctx.Snapshot || state.Screen != Screen.Intake ? 1 : Math.Clamp((time - state.ScreenSince) / 0.6, 0, 1);
+        if (titleRows == 9)
+        {
+            c.Text(fieldX, y, "I  W A T C H   I T   S O   Y O U   D O N ' T   H A V E   T O", theme.Muted, maxWidth: fieldWidth);
+            PixelFont.Draw(c, fieldX, y + 2, "SHOFLI", theme, time * 0.32, reveal: reveal);
+            Pronunciation(c, fieldX + 39, y + 3, card.Right - 5, theme);
+            c.Text(fieldX, y + 7, "Paste a video link. Ask a question if you have one. Grab popcorn.", theme.Primary, maxWidth: fieldWidth);
+        }
+        else if (titleRows == 6)
+        {
+            PixelFont.Draw(c, fieldX, y, "SHOFLI", theme, time * 0.32, reveal: reveal);
+            Pronunciation(c, fieldX + 39, y + 1, card.Right - 5, theme);
+        }
+        else if (titleRows == 2)
+            c.Text(fieldX, y, layout.Compact ? Line(ctx) : "Paste a video link. Ask a question if you have one.", theme.Primary,
+                CellStyle.Italic, maxWidth: fieldWidth);
+        y += titleRows;
+
+        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "VIDEO", "YouTube, any video page, or a local file", state.Url,
+            "https://www.youtube.com/watch?v=...", theme, time, state.Focus == 0, ctx.Hovered("url"), urlValid, "url", paper);
+        y += 5;
+        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "QUESTION", "optional", state.Question,
+            "What's the main argument? Is it worth my time? What did they announce?", theme, time, state.Focus == 1,
+            ctx.Hovered("question"), true, "question", paper);
+        y += 5;
+        var pressed = time - state.PressedAt < 0.18;
+        var goWidth = Math.Min(24, fieldWidth - 4);
+        Widgets.Button(c, new Rect(fieldX + 2, y, goWidth, 3), c.Ascii ? ">  GO WATCH IT" : "▶  GO WATCH IT", theme, time,
+            state.Focus == 2, hoverGo, pressed, !state.Url.IsEmpty && urlValid, "go");
+        var chipX = fieldX + goWidth + 6;
+        Chip(c, ref chipX, y, "MODEL", state.Model, theme, paper, state.Focus == 3, ctx.Hovered("model"), "model", card.Right - 4);
+        Chip(c, ref chipX, y, "REASONING", state.Effort, theme, paper, state.Focus == 4, ctx.Hovered("effort"), "effort", card.Right - 4);
+        y += 4;
+        if (state.IntakeError is { } error && time - state.IntakeErrorAt < 6)
+            c.Text(fieldX, y, error, theme.Danger, CellStyle.Bold, maxWidth: fieldWidth);
+        else if (state.Notice is { } notice)
+            c.Text(fieldX, y, notice, theme.Warning, maxWidth: fieldWidth);
+        else if (chipX == fieldX + goWidth + 6)
+            c.Text(fieldX, y, $"{state.Model} · {state.Effort}   (F2 / F3 to change)", theme.Muted, CellStyle.Italic, maxWidth: fieldWidth);
+        y += 2;
+        if (contentBottom - y >= 5)
+        {
+            c.Text(fieldX, y, "H O W   I T   W O R K S", theme.Muted);
+            (string Step, string Label, string Text)[] steps =
+            [
+                ("1", "EYES  ", "Zakira.Replay pulls the captions, the frames and the metadata"),
+                ("2", "BRAINS", $"{state.Model} ({state.Effort}) picks the moments that matter"),
+                ("3", "SHOW  ", "you get the TL;DW, your answer, and 5-10 key frames on a timeline")
+            ];
+            for (var i = 0; i < steps.Length; i++)
+            {
+                var color = theme.Spectrum(i * 0.3 + time * 0.02);
+                var row = y + 2 + i;
+                c.Text(fieldX, row, $" {steps[i].Step} ", theme.Background, CellStyle.Bold, background: color);
+                c.Text(fieldX + 4, row, steps[i].Label, color, CellStyle.Bold);
+                c.Text(fieldX + 11, row, steps[i].Text, theme.Text, maxWidth: fieldWidth - 11);
+            }
+        }
+
+        if (breadcrumb)
+            Breadcrumb(c, card, theme, paper, 0, ctx.Version);
+        var footer = new List<(string, string)> { ("Tab", "next"), ("Enter", "go"), ("Ctrl+V", "paste") };
+        if (!layout.Compact) footer.AddRange([("F2", "model"), ("F3", "reasoning"), ("F4", "theme")]);
+        footer.Add(("Esc", "quit"));
+        Widgets.Footer(c, card.X + 2, Math.Min(c.Height - 1, card.Bottom + 1), card.Width - 4, theme, footer,
+            state.Url.IsEmpty ? "READY" : urlValid ? "LOCKED IN" : "HMM", urlValid ? theme.Primary : theme.Danger);
+    }
+
+    private static void Pronunciation(Canvas c, int x, int y, int right, Theme theme)
+    {
+        if (right - x < 12)
+            return;
+        c.Text(x, y, "shofli /'shof-lee/", theme.Secondary, CellStyle.Italic, maxWidth: right - x);
+        c.Text(x, y + 1, "(Arabic): watch it for me", theme.Muted, maxWidth: right - x);
+    }
+
+    private static void Chip(Canvas c, ref int x, int y, string label, string value, Theme theme, Rgb paper, bool focused,
+        bool hovered, string id, int right)
+    {
+        var width = Math.Max(label.Length, value.Length) + 4;
+        if (x + width > right)
+            return;
+        var area = new Rect(x, y, width, 3);
+        c.Box(area, focused || hovered ? theme.Accent : Rgb.Lerp(paper, theme.Muted, 0.5),
+            Rgb.Lerp(paper, theme.Accent, focused || hovered ? 0.12 : 0.04), focused ? BoxStyle.Heavy : BoxStyle.Rounded);
+        c.Text(x + 2, y, $" {label} ", theme.Muted, CellStyle.Bold);
+        c.Text(x + 2, y + 1, value, theme.Accent, CellStyle.Bold, maxWidth: width - 3);
+        c.Hotspots.Add(new Hotspot(area, id));
+        x += width + 2;
+    }
+
+    private static void Tips(Canvas c, Rect area, Theme theme)
+    {
+        if (area.Height < 4)
+            return;
+        c.Text(area.X, area.Y, "W O R K S   W I T H", theme.Muted);
+        string[] tips = ["YouTube (videos, shorts, lives)", "Conference & session pages", "Most video sites yt-dlp knows", "Local .mp4 / .mkv / .webm files"];
+        for (var i = 0; i < tips.Length && i + 2 < area.Height; i++)
+        {
+            c.Set(area.X, area.Y + 2 + i, c.Ascii ? '*' : '◆', theme.Spectrum(i * 0.22));
+            c.Text(area.X + 2, area.Y + 2 + i, tips[i], theme.Text, maxWidth: area.Width - 2);
+        }
+    }
+
+    public static void Breadcrumb(Canvas c, Rect card, Theme theme, Rgb paper, int active, string version)
+    {
+        if (card.Height < 26)
+            return;
+        var y = card.Bottom - 2;
+        var x = card.X + 4;
+        string[] steps = ["01 PASTE", "02 WATCH", "03 VERDICT"];
+        for (var i = 0; i < steps.Length; i++)
+        {
+            if (i == active)
+                c.Text(x, y, $" {steps[i]} ", theme.Background, CellStyle.Bold, background: theme.Primary);
+            else
+                c.Text(x + 1, y, steps[i], theme.Muted);
+            x += steps[i].Length + 4;
+        }
+        var tag = $"shofli v{version}";
+        c.Text(card.Right - tag.Length - 4, y, tag, theme.Muted);
+    }
+}

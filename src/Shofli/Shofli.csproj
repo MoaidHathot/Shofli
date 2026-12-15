@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Shofli</RootNamespace>
+    <AssemblyName>shofli</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>shofli</ToolCommandName>
+    <PackageId>Shofli</PackageId>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <Authors>Moaid Hathot</Authors>
+    <Description>Shofli watches videos so you don't have to: paste a YouTube (or any) video link, optionally ask a question, and get an animated terminal show with a summary, the answer, and the key moments with frames. Powered by Zakira.Replay and the Copilot SDK.</Description>
+    <PackageTags>video;youtube;summary;ai;copilot;terminal;tui;dotnet-tool;dnx</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/MoaidHathot/Shofli</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/MoaidHathot/Shofli</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <Copyright>Copyright (c) 2026 Moaid Hathot</Copyright>
+    <!-- One small pointer package plus one framework-dependent package per platform, each carrying
+         that platform's Copilot runtime. dnx and dotnet tool install pick the right one. -->
+    <RuntimeIdentifiers>win-x64;win-arm64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <SelfContained>false</SelfContained>
+    <!-- The Copilot runtime ships dotfiles (plugin markers); keep its layout intact in the package. -->
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+  </PropertyGroup>
+
+  <!-- Shofli talks to a spawned Copilot runtime, so the in-process copy of the runtime library
+       (an identical ~170 MB file) stays out of the tool packages. -->
+  <Target Name="ShofliSkipInProcessCopilotRuntime" AfterTargets="_RegisterCopilotCliForCopyCore" Condition="'$(_CopilotRuntimeLib)' != ''">
+    <ItemGroup>
+      <_ShofliInProcessRuntime Include="@(ContentWithTargetPath)" Condition="'%(ContentWithTargetPath.TargetPath)' == 'runtimes\$(_CopilotRid)\native\$(_CopilotRuntimeLib)'" />
+      <ContentWithTargetPath Remove="@(_ShofliInProcessRuntime)" MatchOnMetadata="TargetPath" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Copilot.SDK" Version="2.0.9" />
+    <PackageReference Include="StbImageSharp" Version="2.30.16" />
+    <PackageReference Include="StbImageWriteSharp" Version="1.16.7" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="Shofli.Tests" />
+  </ItemGroup>
+
+</Project>

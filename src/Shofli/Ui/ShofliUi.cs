@@ -1,0 +1,724 @@
+using System.Diagnostics;
+using System.Threading.Channels;
+using Shofli.Rendering;
+using Shofli.Terminal;
+using Shofli.Watching;
+
+namespace Shofli.Ui;
+
+internal interface IWatchService
+{
+    bool IsDemo { get; }
+    IWatchPipeline Create(WatchRequest request, string model, string effort);
+    Task<IReadOnlyList<ModelInfo>> ModelsAsync(CancellationToken cancellationToken);
+}
+
+internal sealed record UiOptions(string Version)
+{
+    public string? Url { get; init; }
+    public string? Question { get; init; }
+    public string Model { get; init; } = "gpt-6.3-astra";
+    public string Effort { get; init; } = "xhigh";
+    public int Theme { get; init; }
+    public bool AutoStart { get; init; }
+    public DisplayOptions Display { get; init; } = new();
+    public Func<VideoSource, string?, WatchRequest> Request { get; init; } = (source, question) => new WatchRequest(source, question);
+}
+
+internal sealed class ShofliUi
+{
+    private readonly UiOptions options;
+    private readonly IWatchService service;
+    private readonly UiState state = new();
+    private readonly Dictionary<Screen, Avatar> avatars = new()
+    {
+        [Screen.Intake] = new(), [Screen.Watching] = new(), [Screen.Results] = new(), [Screen.Failed] = new()
+    };
+    private readonly Confetti confetti = new();
+    private readonly SceneContext context;
+    private Channel<WatchEvent>? channel;
+    private CancellationTokenSource? watchCancellation;
+    private readonly List<Task> background = [];
+    private Transition? transition;
+    private Canvas? lastCanvas;
+    private Task<IReadOnlyList<ModelInfo>>? models;
+    private string? pendingOutput;
+    private double startAt = -1;
+    private bool ascii;
+
+    private sealed record Transition(Screen From, Screen To, double Start, double Duration, bool Curtains)
+    {
+        public bool Burst { get; set; }
+    }
+
+    public ShofliUi(UiOptions options, IWatchService service)
+    {
+        this.options = options;
+        this.service = service;
+        state.ThemeIndex = options.Theme;
+        state.Model = options.Model;
+        state.Effort = options.Effort;
+        state.Url.Set(options.Url);
+        state.Question.Set(options.Question);
+        context = new SceneContext
+        {
+            State = state, Avatar = avatars[Screen.Intake], Confetti = confetti, Version = options.Version,
+            Mouse = !options.Display.NoMouse
+        };
+    }
+
+    public WatchResult? Result => state.Watch?.Result;
+
+    public async Task<int> RunAsync(TerminalSession session, TerminalCapabilities capabilities, CancellationToken cancellationToken)
+    {
+        ascii = capabilities.Ascii;
+        var clock = Stopwatch.StartNew();
+        var reports = new TerminalReports();
+        var input = new TerminalInput(reports);
+        var writer = new AnsiWriter(capabilities.Colors, capabilities.Hyperlinks, capabilities.SynchronizedUpdates);
+        var display = options.Display;
+        var imageQueries = !capabilities.Ascii && display.Image != "blocks";
+        var reportRevision = -1;
+        if (imageQueries)
+        {
+            input.ExpectReports(0.35);
+            Console.Write(TerminalReports.Query);
+        }
+        var previousSize = (Width: 0, Height: 0);
+        var pacer = new FramePacer(display.Fps);
+        var native = false;
+        var dirty = true;
+        state.Paused = capabilities.ReducedMotion;
+        state.Time = 2;
+        models = LoadModelsAsync(cancellationToken);
+        if (options.AutoStart && VideoSource.TryParse(options.Url, out var source, out _))
+            StartWatching(source, NullIfEmpty(options.Question), animate: false);
+        else
+            state.Go(Screen.Intake);
+
+        while (!state.Quit && !cancellationToken.IsCancellationRequested)
+        {
+            var now = clock.Elapsed.TotalSeconds;
+            state.Time = 2 + now;
+            input.Pump(now);
+            while (input.TryRead(out var received))
+            {
+                Handle(received);
+                dirty = true;
+            }
+            while (channel is not null && channel.Reader.TryRead(out var watchEvent))
+            {
+                OnWatchEvent(watchEvent);
+                dirty = true;
+            }
+            if (startAt > 0 && state.Time >= startAt)
+            {
+                startAt = -1;
+                if (VideoSource.TryParse(state.Url.Text, out var chosen, out _))
+                    StartWatching(chosen, NullIfEmpty(state.Question.Text), animate: true);
+                dirty = true;
+            }
+            if (reports.Revision != reportRevision)
+            {
+                reportRevision = reports.Revision;
+                native = reports.UseSixel(display, capabilities.Ascii);
+                writer.ImagePixels = reports.ImagePixels(display);
+                writer.SixelDisplayMode = reports.SixelDisplayMode;
+                dirty = true;
+            }
+            var size = TerminalSession.Size();
+            if (size != previousSize)
+            {
+                if (imageQueries && previousSize.Width != 0)
+                {
+                    input.ExpectReports(now + 0.35);
+                    reports.ExpectSizeReply();
+                    native = reports.UseSixel(display, capabilities.Ascii);
+                    Console.Write(TerminalReports.SizeQuery);
+                }
+                previousSize = size;
+                dirty = true;
+            }
+            state.ExpireNotice();
+            if (state.Models.Count == 0 && models is { IsCompletedSuccessfully: true } && models.Result.Count > 0)
+                state.Models = [.. models.Result.Select(m => new ModelChoice(m.Id, m.Name, m.Efforts))];
+            var animating = state.MotionActive || transition is not null || confetti.Active(state.Time);
+            if (dirty || (animating && pacer.IsDue(now)))
+            {
+                var canvas = Render(size.Width, size.Height, native, snapshot: false);
+                var update = writer.Render(canvas);
+                if (writer.EmittedNativeImage)
+                    session.RestoreSixelMode = writer.RestoreSixelMode;
+                if (pendingOutput is not null)
+                {
+                    update += pendingOutput;
+                    pendingOutput = null;
+                }
+                if (update.Length > 0)
+                    Console.Write(update);
+                dirty = false;
+                pacer.Presented(clock.Elapsed.TotalSeconds);
+            }
+            await Task.Delay(pacer.PollDelay(clock.Elapsed.TotalSeconds, animating), cancellationToken);
+        }
+        await StopWatchingAsync();
+        return cancellationToken.IsCancellationRequested ? 130 : 0;
+    }
+
+    // One frame of a scene with demo data, for previews, docs and tests.
+    public string Snapshot(Screen screen, int width, int height, double time, ColorMode colors, bool asciiArt)
+    {
+        ascii = asciiArt;
+        state.Time = time;
+        var question = "Why does popcorn pop instead of just burning?";
+        state.Url.Set(screen == Screen.Intake ? "https://youtu.be/Sh0fl1Demo0" : DemoData.Source.Original);
+        state.Question.Set(question);
+        state.Focus = 0;
+        if (screen != Screen.Intake)
+        {
+            var watch = new WatchView { Source = DemoData.Source, Question = question, StartedAt = time - 74 };
+            watch.Apply(new VideoInfoEvent(DemoData.Video), time - 70);
+            watch.Apply(new ThumbnailEvent(DemoData.Thumbnail()), time - 70);
+            foreach (var (seconds, image) in DemoData.BaselineFrames())
+                watch.Apply(new FrameEvent(seconds, "", image, false), time - 40);
+            var done = screen == Screen.Watching ? StageId.Snap : StageId.Verdict;
+            foreach (var stage in watch.Stages.Where(s => s.Id <= done))
+            {
+                watch.Apply(new StageEvent(stage.Id, StageStatus.Active), time - 74 + (int)stage.Id * 6);
+                if (stage.Id < done || screen == Screen.Results)
+                    watch.Apply(new StageEvent(stage.Id, stage.Id is StageId.Audio or StageId.Transcribe ? StageStatus.Skipped : StageStatus.Done),
+                        time - 70 + (int)stage.Id * 6);
+            }
+            foreach (var line in new[] { "Resolving metadata with yt-dlp...", "Looking for existing subtitles/captions...", "Extracting 12 frame(s) with ffmpeg..." })
+                watch.Apply(new LogEvent(line), time - 30);
+            watch.Apply(new AgentEvent("The thermal camera shot at 5:11 is the clearest visual proof", true), time - 8);
+            watch.Apply(new AgentEvent("gpt-6.3-astra: 18,204 tokens in, 412 out (1,880 reasoning)"), time - 4);
+            foreach (var moment in DemoData.KeyMoments.Take(3))
+                watch.Apply(new FrameEvent(moment.Seconds, "", DemoData.Paint(moment.Scene, moment.Seconds), true), time - 2);
+            if (screen == Screen.Results)
+                watch.Apply(new CompletedEvent(DemoData.Result(question, TimeSpan.FromSeconds(74))), time - 10);
+            if (screen == Screen.Failed)
+                watch.Apply(new FailedEvent("yt-dlp couldn't resolve this video.",
+                    "ERROR: [youtube] Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication."), time - 1);
+            state.Watch = watch;
+        }
+        state.Go(screen);
+        var canvas = Render(width, height, native: false, snapshot: true);
+        return new AnsiWriter(colors).Snapshot(canvas);
+    }
+
+    private async Task<IReadOnlyList<ModelInfo>> LoadModelsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await service.ModelsAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return [];
+        }
+    }
+
+    private Canvas Render(int width, int height, bool native, bool snapshot)
+    {
+        var theme = state.Palette(snapshot);
+        context.Theme = theme;
+        context.Time = state.Time;
+        context.Snapshot = snapshot;
+        var canvas = new Canvas(width, height) { Ascii = ascii };
+        if (transition is { } t)
+        {
+            var progress = (state.Time - t.Start) / t.Duration;
+            if (t.Curtains && !t.Burst && progress >= 0.55)
+            {
+                confetti.Burst(state.Time, width, height, 170);
+                t.Burst = true;
+            }
+            if (progress < 1)
+            {
+                context.NativeImages = false;
+                var from = new Canvas(width, height) { Ascii = ascii };
+                var to = new Canvas(width, height) { Ascii = ascii };
+                RenderScreen(from, t.From);
+                RenderScreen(to, t.To);
+                if (t.Curtains)
+                    Transitions.Curtains(canvas, from, to, progress, theme, state.Time);
+                else
+                    Transitions.Wipe(canvas, from, to, progress, theme);
+                lastCanvas = to;
+                return canvas;
+            }
+            transition = null;
+        }
+        context.NativeImages = native && !state.Help;
+        RenderScreen(canvas, state.Screen);
+        if (state.Screen != Screen.Intake && state.Notice is { } notice)
+            Toast(canvas, theme, notice);
+        lastCanvas = canvas;
+        if (state.Help)
+            Help(canvas, theme);
+        return canvas;
+    }
+
+    private void RenderScreen(Canvas canvas, Screen screen)
+    {
+        context.Avatar = avatars[screen];
+        switch (screen)
+        {
+            case Screen.Watching when state.Watch is not null: WatchScene.Render(canvas, context); break;
+            case Screen.Results when state.Watch?.Result is not null: ResultScene.Render(canvas, context); break;
+            case Screen.Failed when state.Watch is not null: FailedScene.Render(canvas, context); break;
+            default: IntakeScene.Render(canvas, context); break;
+        }
+    }
+
+    private void Toast(Canvas c, Theme theme, string text)
+    {
+        var width = Math.Min(c.Width - 4, DisplayText.Width(text) + 4);
+        var area = new Rect(c.Width - width - 2, Math.Max(0, c.Height - 5), width, 3);
+        c.Box(area, theme.Warning, Rgb.Lerp(theme.Surface, theme.Background, 0.2));
+        c.Text(area.X + 2, area.Y + 1, text, theme.Text, maxWidth: width - 4);
+    }
+
+    private void Help(Canvas c, Theme theme)
+    {
+        c.Dim(c.Bounds, 0.6);
+        c.Images.Clear();
+        var lines = new List<(string Key, string Text)>
+        {
+            ("Tab / Shift+Tab", "move between the link, the question, GO and the chips"),
+            ("Enter", "go watch it (or open the selected moment)"),
+            ("Ctrl+V / paste", "paste a link; newlines become spaces"),
+            ("F2 / F3", "next model / next reasoning effort"),
+            ("F4 or T", "next theme (Matinee, Popcorn, Synthwave, Noir)"),
+            ("Left / Right", "previous / next key moment"),
+            ("Up / Down, PgUp / PgDn", "scroll the answer and summary"),
+            ("O", "open the video; Enter opens it at the moment"),
+            ("C", "copy the report (Markdown) to the clipboard"),
+            ("N", "watch something new"),
+            ("Esc", "stop watching / go back / quit"),
+            ("Space", "pause the animation"),
+            ("Mouse", "click fields, GO, chips, moments; wheel scrolls"),
+            ("F1 or ?", "this help (? types normally in the text fields)")
+        };
+        var width = Math.Min(c.Width - 4, 76);
+        var height = Math.Min(c.Height - 2, lines.Count + 6);
+        var area = new Rect((c.Width - width) / 2, (c.Height - height) / 2, width, height);
+        c.Box(area, theme.Primary, theme.Surface, BoxStyle.Double);
+        c.Text(area.X + 2, area.Y, " THE LITTLE DETAILS ", theme.Primary, CellStyle.Bold);
+        for (var i = 0; i < lines.Count && i < height - 5; i++)
+        {
+            c.Text(area.X + 3, area.Y + 2 + i, lines[i].Key, theme.Accent, CellStyle.Bold, maxWidth: 24);
+            c.Text(area.X + 28, area.Y + 2 + i, lines[i].Text, theme.Text, maxWidth: width - 31);
+        }
+        c.Text(area.X + 3, area.Bottom - 2, $"Model {state.Model} · reasoning {state.Effort} · Zakira.Replay + Copilot SDK",
+            theme.Muted, CellStyle.Italic, maxWidth: width - 6);
+    }
+
+    private void Handle(InputEvent input)
+    {
+        if (input is KeyInput { Key: ConsoleKey.C, Control: true })
+        {
+            state.Quit = true;
+            return;
+        }
+        if (state.Help)
+        {
+            if (input is KeyInput or MouseInput { Kind: MouseKind.Press })
+                state.Help = false;
+            return;
+        }
+        switch (input)
+        {
+            case MouseInput mouse:
+                HandleMouse(mouse);
+                break;
+            case PasteInput paste:
+                Paste(paste.Text);
+                break;
+            case KeyInput key:
+                // F1 works everywhere; '?' is also text, so on the card it only helps outside the fields.
+                if (key.Key == ConsoleKey.F1 || (key.Char == '?' && !(state.Screen == Screen.Intake && state.Focus <= 1)))
+                {
+                    state.Help = true;
+                    return;
+                }
+                switch (state.Screen)
+                {
+                    case Screen.Intake: IntakeKey(key); break;
+                    case Screen.Watching: WatchingKey(key); break;
+                    case Screen.Results: ResultsKey(key); break;
+                    case Screen.Failed: FailedKey(key); break;
+                }
+                break;
+        }
+    }
+
+    private void HandleMouse(MouseInput mouse)
+    {
+        if (!context.Mouse || lastCanvas is null)
+            return;
+        var id = lastCanvas.HitTest(mouse.X, mouse.Y, out var index);
+        if (mouse.Kind == MouseKind.Move)
+        {
+            state.HoverId = id;
+            state.HoverIndex = index;
+            return;
+        }
+        if (mouse.Kind is MouseKind.WheelUp or MouseKind.WheelDown)
+        {
+            var delta = mouse.Kind == MouseKind.WheelUp ? -3 : 3;
+            if (state.Screen == Screen.Results)
+            {
+                if (id is "frame" or "moment")
+                    SelectMoment(state.SelectedMoment + Math.Sign(delta));
+                else
+                    state.Scroll = Math.Clamp(state.Scroll + delta, 0, state.MaxScroll);
+            }
+            return;
+        }
+        if (mouse.Kind != MouseKind.Press || mouse.Button != 0 || id is null)
+            return;
+        switch (state.Screen, id)
+        {
+            case (Screen.Intake, "url"):
+                state.Focus = 0;
+                state.Url.MoveTo(index + Math.Max(0, mouse.X - ColumnOfField(id)));
+                break;
+            case (Screen.Intake, "question"):
+                state.Focus = 1;
+                state.Question.MoveTo(index + Math.Max(0, mouse.X - ColumnOfField(id)));
+                break;
+            case (Screen.Intake, "go"):
+                state.Focus = 2;
+                Go();
+                break;
+            case (Screen.Intake, "model"):
+                state.Focus = 3;
+                NextModel();
+                break;
+            case (Screen.Intake, "effort"):
+                state.Focus = 4;
+                NextEffort();
+                break;
+            case (Screen.Results, "moment"):
+                state.MomentsFocused = true;
+                SelectMoment(index);
+                break;
+            case (Screen.Results, "frame"):
+                OpenMoment();
+                break;
+            case (Screen.Results, "text"):
+                state.MomentsFocused = false;
+                break;
+            case (Screen.Results, "tab-text"):
+                state.MomentsFocused = false;
+                break;
+            case (Screen.Results, "tab-moments"):
+                state.MomentsFocused = true;
+                break;
+        }
+    }
+
+    private int ColumnOfField(string id)
+    {
+        var spot = lastCanvas!.Hotspots.LastOrDefault(h => h.Id == id);
+        return spot.Area.X + 2;
+    }
+
+    private void Paste(string text)
+    {
+        if (state.Screen != Screen.Intake)
+            return;
+        if (state.Focus > 1)
+            state.Focus = state.Url.IsEmpty ? 0 : 1;
+        (state.Focus == 0 ? state.Url : state.Question).Insert(text.Trim(), state.Time);
+        state.IntakeError = null;
+    }
+
+    private void IntakeKey(KeyInput key)
+    {
+        switch (key.Key)
+        {
+            case ConsoleKey.Escape:
+                state.Quit = true;
+                return;
+            case ConsoleKey.Tab:
+                state.Focus = (state.Focus + (key.Shift ? 4 : 1)) % 5;
+                return;
+            case ConsoleKey.UpArrow:
+                state.Focus = Math.Max(0, state.Focus - 1);
+                return;
+            case ConsoleKey.DownArrow:
+                state.Focus = Math.Min(4, state.Focus + 1);
+                return;
+            case ConsoleKey.F2:
+                NextModel();
+                return;
+            case ConsoleKey.F3:
+                NextEffort();
+                return;
+            case ConsoleKey.F4:
+            case ConsoleKey.T when key.Control:
+                state.NextTheme();
+                return;
+            case ConsoleKey.V when key.Control:
+                if (Desktop.ReadClipboard() is { } clip)
+                    Paste(clip);
+                return;
+            case ConsoleKey.Enter:
+                switch (state.Focus)
+                {
+                    case 0 when state.Question.IsEmpty && VideoSource.TryParse(state.Url.Text, out _, out _):
+                        state.Focus = 1;
+                        break;
+                    case 3: NextModel(); break;
+                    case 4: NextEffort(); break;
+                    default: Go(); break;
+                }
+                return;
+        }
+        if (state.Focus >= 2 && key.IsText)
+            state.Focus = state.Url.IsEmpty ? 0 : 1;
+        var field = state.Focus == 0 ? state.Url : state.Focus == 1 ? state.Question : null;
+        if (field is not null && field.Handle(key, state.Time))
+            state.IntakeError = null;
+    }
+
+    private void Go()
+    {
+        if (startAt > 0)
+            return;
+        if (!VideoSource.TryParse(state.Url.Text, out _, out var error))
+        {
+            state.IntakeError = error;
+            state.IntakeErrorAt = state.Time;
+            state.Focus = 0;
+            return;
+        }
+        state.PressedAt = state.Time;
+        avatars[Screen.Intake].Jump(state.Time);
+        startAt = state.Time + 0.3;
+    }
+
+    private void NextModel()
+    {
+        if (state.Models.Count == 0)
+        {
+            state.Say(models is { IsCompleted: false } ? "Still asking Copilot which models you have..." : "Couldn't list Copilot models; use --model <id>.");
+            return;
+        }
+        var index = state.Models.ToList().FindIndex(m => m.Id.Equals(state.Model, StringComparison.OrdinalIgnoreCase));
+        var next = state.Models[(index + 1) % state.Models.Count];
+        state.Model = next.Id;
+        if (next.Efforts.Count > 0 && !next.Efforts.Contains(state.Effort))
+            state.Effort = next.Efforts.Contains("xhigh") ? "xhigh" : next.Efforts[^1];
+    }
+
+    private void NextEffort()
+    {
+        var efforts = state.Models.FirstOrDefault(m => m.Id.Equals(state.Model, StringComparison.OrdinalIgnoreCase))?.Efforts is { Count: > 0 } supported
+            ? supported : ["low", "medium", "high", "xhigh", "max"];
+        var index = efforts.ToList().IndexOf(state.Effort);
+        state.Effort = efforts[(index + 1) % efforts.Count];
+    }
+
+    private void WatchingKey(KeyInput key)
+    {
+        switch (key.Key)
+        {
+            case ConsoleKey.Escape:
+                _ = StopWatchingAsync();
+                state.Go(Screen.Intake);
+                state.Focus = 2;
+                state.Say("Stopped watching. Your link is still here.");
+                break;
+            case ConsoleKey.Spacebar:
+                state.Paused = !state.Paused;
+                break;
+            case ConsoleKey.T:
+                state.NextTheme();
+                break;
+            case ConsoleKey.Q:
+                state.Quit = true;
+                break;
+        }
+    }
+
+    private void ResultsKey(KeyInput key)
+    {
+        var result = state.Watch!.Result!;
+        switch (key.Key)
+        {
+            case ConsoleKey.LeftArrow or ConsoleKey.H or ConsoleKey.A:
+                state.MomentsFocused = true;
+                SelectMoment(state.SelectedMoment - 1);
+                break;
+            case ConsoleKey.RightArrow or ConsoleKey.L or ConsoleKey.D:
+                state.MomentsFocused = true;
+                SelectMoment(state.SelectedMoment + 1);
+                break;
+            case ConsoleKey.UpArrow or ConsoleKey.K:
+                state.MomentsFocused = false;
+                state.Scroll = Math.Max(0, state.Scroll - 1);
+                break;
+            case ConsoleKey.DownArrow or ConsoleKey.J:
+                state.MomentsFocused = false;
+                state.Scroll = Math.Min(state.MaxScroll, state.Scroll + 1);
+                break;
+            case ConsoleKey.PageUp:
+                state.MomentsFocused = false;
+                state.Scroll = Math.Max(0, state.Scroll - 10);
+                break;
+            case ConsoleKey.PageDown or ConsoleKey.Spacebar:
+                state.MomentsFocused = false;
+                state.Scroll = Math.Min(state.MaxScroll, state.Scroll + 10);
+                break;
+            case ConsoleKey.Home:
+                state.Scroll = 0;
+                break;
+            case ConsoleKey.End:
+                state.Scroll = state.MaxScroll;
+                break;
+            case ConsoleKey.Tab:
+                state.MomentsFocused = !state.MomentsFocused;
+                break;
+            case ConsoleKey.Enter:
+                OpenMoment();
+                break;
+            case ConsoleKey.O:
+                state.Say(service.IsDemo ? "It's the demo: nothing to open. Try a real link!" : Desktop.Open(result.Video.WebpageUrl ?? result.Source.Original));
+                break;
+            case ConsoleKey.C:
+                var markdown = ReportWriter.Markdown(result);
+                var copied = Desktop.TryCopy(markdown);
+                pendingOutput = Desktop.Osc52(markdown);
+                state.Say(copied ? "Copied the report to your clipboard." : "Sent the report to your clipboard (OSC 52).");
+                break;
+            case ConsoleKey.N:
+                Restart(clear: true);
+                break;
+            case ConsoleKey.T:
+                state.NextTheme();
+                break;
+            case ConsoleKey.Q or ConsoleKey.Escape:
+                state.Quit = true;
+                break;
+        }
+    }
+
+    private void FailedKey(KeyInput key)
+    {
+        switch (key.Key)
+        {
+            case ConsoleKey.R when state.Watch is { } watch:
+                StartWatching(watch.Source, watch.Question, animate: false);
+                break;
+            case ConsoleKey.N:
+                Restart(clear: true);
+                break;
+            case ConsoleKey.Escape:
+                Restart(clear: false);
+                break;
+            case ConsoleKey.Q:
+                state.Quit = true;
+                break;
+        }
+    }
+
+    private void Restart(bool clear)
+    {
+        _ = StopWatchingAsync();
+        if (clear)
+        {
+            state.Url.Set("");
+            state.Question.Set("");
+        }
+        state.Focus = 0;
+        state.SelectedMoment = 0;
+        transition = new Transition(state.Screen, Screen.Intake, state.Time, 0.7, false);
+        state.Go(Screen.Intake);
+    }
+
+    private void SelectMoment(int index)
+    {
+        var count = state.Watch?.Result?.Moments.Count ?? 0;
+        if (count == 0)
+            return;
+        var next = (index % count + count) % count;
+        if (next != state.SelectedMoment)
+            state.MomentChangedAt = state.Time;
+        state.SelectedMoment = next;
+    }
+
+    private void OpenMoment()
+    {
+        var result = state.Watch?.Result;
+        if (result is null || result.Moments.Count == 0)
+            return;
+        if (service.IsDemo)
+        {
+            state.Say("It's the demo: nothing to open. Try a real link!");
+            return;
+        }
+        var moment = result.Moments[Math.Clamp(state.SelectedMoment, 0, result.Moments.Count - 1)];
+        state.Say(Desktop.Open(result.Source.DeepLink(moment.Seconds, result.Video.WebpageUrl)));
+    }
+
+    private void StartWatching(VideoSource source, string? question, bool animate)
+    {
+        _ = StopWatchingAsync();
+        var request = options.Request(source, question);
+        state.Watch = new WatchView { Source = source, Question = question, StartedAt = state.Time };
+        state.SelectedMoment = 0;
+        state.Scroll = 0;
+        var events = Channel.CreateUnbounded<WatchEvent>(new UnboundedChannelOptions { SingleReader = true });
+        channel = events;
+        var cancellation = new CancellationTokenSource();
+        watchCancellation = cancellation;
+        var pipeline = service.Create(request, state.Model, state.Effort);
+        background.Add(Task.Run(() => pipeline.RunAsync(events.Writer, cancellation.Token)));
+        if (animate)
+            transition = new Transition(state.Screen, Screen.Watching, state.Time, 0.75, false);
+        state.Go(Screen.Watching);
+    }
+
+    private async Task StopWatchingAsync()
+    {
+        channel = null;
+        if (watchCancellation is { } cancellation)
+        {
+            watchCancellation = null;
+            await cancellation.CancelAsync();
+        }
+        var pending = background.ToArray();
+        background.Clear();
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+    }
+
+    private void OnWatchEvent(WatchEvent watchEvent)
+    {
+        var watch = state.Watch;
+        if (watch is null)
+            return;
+        watch.Apply(watchEvent, state.Time);
+        switch (watchEvent)
+        {
+            case CompletedEvent when state.Screen == Screen.Watching:
+                transition = new Transition(Screen.Watching, Screen.Results, state.Time, 1.7, true);
+                state.Go(Screen.Results, delay: 1.7 * 0.55);
+                state.MomentsFocused = true;
+                break;
+            case FailedEvent when state.Screen == Screen.Watching:
+                transition = new Transition(Screen.Watching, Screen.Failed, state.Time, 0.6, false);
+                state.Go(Screen.Failed);
+                break;
+        }
+    }
+
+    private static string? NullIfEmpty(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+}
