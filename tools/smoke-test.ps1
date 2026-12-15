@@ -63,3 +63,5 @@ $report.checks | Format-Table id, status, detail -AutoSize | Out-String -Width 1
 $runtime = $report.checks | Where-Object id -EQ 'copilot-runtime'
 if ($runtime.status -ne 'ok') { throw "FAIL the bundled Copilot runtime didn't start here: $($runtime.detail)" }
 Write-Host 'PASS the bundled Copilot runtime starts on this platform'
+# The doctor itself exits 1 where Copilot isn't signed in (CI); that's expected, so it mustn't leak out.
+exit 0
