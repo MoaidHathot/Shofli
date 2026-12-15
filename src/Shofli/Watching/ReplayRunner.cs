@@ -39,8 +39,19 @@ internal sealed record ReplayCommandResult(int ExitCode, string StandardOutput, 
 
 // Drives the pinned Zakira.Replay CLI through `dotnet dnx`, with an argument list and no
 // shell, so characters such as & in URLs are never re-parsed.
-internal sealed class ReplayRunner(ReplayOptions options)
+internal class ReplayRunner(ReplayOptions options)
 {
+    // yt-dlp reads a yt-dlp.conf from its working directory, which Zakira.Replay inherits from
+    // us. YouTube sporadically answers "Sign in to confirm you're not a bot" to some of its
+    // clients; with the embedded and mobile web clients in the mix, one of them nearly always
+    // gets through. Only yt-dlp runs started from Shofli's folder read this file.
+    internal const string YtDlpConfig = """
+        # Written by Shofli. yt-dlp reads this file when Zakira.Replay runs it from this folder.
+        # Extra YouTube clients get past YouTube's sporadic "Sign in to confirm you're not a bot".
+        --extractor-args "youtube:player_client=default,web_embedded,mweb"
+
+        """;
+
     public ReplayOptions Options { get; } = options;
 
     // Unless configured otherwise, Zakira.Replay keeps runs under <cwd>/runs. A fixed working
@@ -51,6 +62,16 @@ internal sealed class ReplayRunner(ReplayOptions options)
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
         var directory = Path.Combine(string.IsNullOrEmpty(root) ? Path.GetTempPath() : root, "Shofli");
         Directory.CreateDirectory(directory);
+        var config = Path.Combine(directory, "yt-dlp.conf");
+        try
+        {
+            if (!File.Exists(config) || File.ReadAllText(config) != YtDlpConfig)
+                File.WriteAllText(config, YtDlpConfig);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Another Shofli may be writing the same content; the next run tries again.
+        }
         return directory;
     }
 
@@ -85,7 +106,7 @@ internal sealed class ReplayRunner(ReplayOptions options)
         return arguments;
     }
 
-    public async Task<ReplayCommandResult> RunAsync(IReadOnlyList<string> arguments, Action<string>? onLog,
+    public virtual async Task<ReplayCommandResult> RunAsync(IReadOnlyList<string> arguments, Action<string>? onLog,
         CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo("dotnet")

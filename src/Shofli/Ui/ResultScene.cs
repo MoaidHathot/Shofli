@@ -43,7 +43,7 @@ internal static class ResultScene
         else
             TextPanel(c, ctx, new Rect(x, top, inner, bottom - top), result, since, tabs: true);
         if (result.ReportPath is { } report && roomy)
-            c.Text(x, card.Bottom - 3, $"report: {report}", theme.Muted, CellStyle.Italic, maxWidth: inner);
+            c.Text(x, card.Bottom - 3, $"report: {DisplayText.RedactHome(report)}", theme.Muted, CellStyle.Italic, maxWidth: inner);
         IntakeScene.Breadcrumb(c, card, theme, paper, 2, ctx.Version);
         Widgets.Footer(c, card.X + 2, Math.Min(c.Height - 1, card.Bottom + 1), card.Width - 4, theme,
             [("←/→", "moments"), ("Enter", "open at time"), ("↑/↓", "scroll"), ("O", "open video"), ("C", "copy"),

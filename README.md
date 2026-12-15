@@ -15,6 +15,7 @@ frames on a timeline.
 ## Try it
 
 You need the [.NET 11 SDK](https://dot.net) and a GitHub Copilot subscription you're signed in to.
+First time? Run through [Setup](#setup) once.
 
 ```
 dnx Shofli
@@ -39,6 +40,25 @@ Two more commands are worth knowing:
 - `shofli --doctor` checks .NET, your Copilot sign-in, the model, Zakira.Replay and its yt-dlp and
   ffmpeg toolchain, in about ten seconds. Run it before a live demo.
 - `shofli --demo` puts on the whole show with scripted data. It needs no network and spends no tokens.
+
+## Setup
+
+Once per machine:
+
+1. **Install the [.NET 11 SDK](https://dot.net).** Shofli runs on .NET 11, and it launches
+   Zakira.Replay with `dotnet dnx`.
+2. **Sign in to GitHub Copilot.** Shofli uses the account you're already signed in to with the
+   GitHub Copilot CLI (run `copilot`, then `/login`) or the GitHub CLI (`gh auth login`), or a token
+   in `GH_TOKEN`. You don't need the Copilot CLI installed for Shofli itself: the Copilot runtime
+   ships inside Shofli's package.
+3. **Install the video toolchain.** Zakira.Replay needs yt-dlp and ffmpeg, and yt-dlp needs a
+   JavaScript runtime (deno or node) for YouTube:
+   - Windows: `dotnet dnx Zakira.Replay --yes -- deps install media` installs yt-dlp and ffmpeg.
+   - Linux and macOS: the same command installs yt-dlp; install ffmpeg with your package manager
+     (`sudo apt install ffmpeg`, `brew install ffmpeg`).
+   - All platforms: install [deno](https://deno.com) (or node) if you don't have either.
+4. **Run `shofli --doctor`.** Every line should be green. The first run also downloads
+   Zakira.Replay itself (about 170 MB) through `dnx`.
 
 ## The show
 
@@ -66,11 +86,13 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 |---|---|
 | `shofli <video> [question...]` | Watch right away. Everything after the link is the question. |
 | `-q`, `--question <text>` | The question, as an option. |
-| `-m`, `--model <id or name>` | The Copilot model: `gpt-6.3-astra` by default, or set `SHOFLI_MODEL`. |
-| `-r`, `--reasoning <effort>` | `none`, `low`, `medium`, `high`, `xhigh` or `max`: `xhigh` by default, or set `SHOFLI_REASONING`. |
+| `-m`, `--model <id or name>` | The Copilot model: `gpt-6.3-astra` by default. |
+| `-r`, `--reasoning <effort>` | `none`, `low`, `medium`, `high`, `xhigh` or `max`: `xhigh` by default. |
 | `--moments <5-10>` | How many key moments to pick (8 by default). |
 | `--stt` | Transcribe locally when a video has no captions (slow; downloads a Whisper model). |
-| `--cookies-from-browser <browser>` | For age-restricted or members-only videos (`edge`, `chrome`, `firefox`). |
+| `--cookies-from-browser <browser>` | Watch as you: use your browser's sign-in (see the [FAQ](#faq)). |
+| `--cookies <file>` | The same, from an exported cookies file. |
+| `--fresh` | Analyze again instead of reusing an earlier run of the same video. |
 | `--plain`, `--json` | No animation: progress goes to stderr and the report (Markdown or JSON) to stdout. |
 | `-o`, `--output <file>` | Also save the report (`.md` or `.json`). |
 | `--theme <name>` | `matinee`, `popcorn`, `synthwave` or `noir`. |
@@ -80,6 +102,12 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 
 `shofli --help` lists everything, including the display options (`--image`, `--ascii`,
 `--no-motion`, `--no-mouse` and `--fps`). Shofli also respects `NO_COLOR` and `NO_MOTION`.
+
+| Environment variable | What it does |
+|---|---|
+| `SHOFLI_MODEL`, `SHOFLI_REASONING` | The default model and reasoning effort. |
+| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.4` by default). |
+| `SHOFLI_COPILOT_HOME` | Copilot's home folder (otherwise `COPILOT_HOME`, then `~/.copilot`). |
 
 ## Keys
 
@@ -97,7 +125,7 @@ too: click the fields, the button, the model and reasoning chips, and the moment
 1. **Eyes.** Shofli runs `dotnet dnx Zakira.Replay@0.17.4 -- analyze`, a pinned version, launched
    without a shell. Zakira.Replay uses yt-dlp and ffmpeg to collect the metadata, the captions and
    24 frames, and lays the frames out on a labeled contact sheet. Its progress drives the pipeline
-   on screen.
+   on screen. When YouTube answers with its bot check, Shofli knocks again (see the [FAQ](#faq)).
 2. **Brains.** One Copilot session, two prompts. The model reads the transcript and the contact
    sheet, then picks the key moments. Shofli captures the exact frames at those timestamps and tiles
    them into one labeled image, and the model writes the verdict, the summary and the answer,
@@ -108,29 +136,53 @@ too: click the fields, the button, the model and reasoning chips, and the moment
 The Copilot session has no tools at all, so the model can only read what Shofli hands it and write
 back. The session is deleted afterwards.
 
-## Requirements and your data
-
-- **.NET 11 SDK.** Shofli runs on .NET 11 and launches Zakira.Replay with `dotnet dnx`.
-- **GitHub Copilot.** Shofli uses the account you're signed in to: the GitHub Copilot CLI's login,
-  the GitHub CLI (`gh auth login`), or a token in `GH_TOKEN`. The Copilot runtime itself ships
-  inside Shofli's package, which comes in one build per platform (Windows, Linux and macOS, each on
-  x64 and Arm64), so `dnx` downloads only yours.
-- **yt-dlp and ffmpeg**, which Zakira.Replay uses. `shofli --doctor` tells you whether they're
-  missing, and `dotnet dnx Zakira.Replay --yes -- deps install media` installs them. For YouTube,
-  yt-dlp also needs a JavaScript runtime such as deno or node.
+## Your data
 
 What leaves your machine: the video's metadata, its transcript and two images (the contact sheet
 and the key moments) go to the model through your own Copilot account.
 
-What stays: Zakira.Replay keeps each run (including any downloaded media) where your Zakira.Replay
-configuration says, or in `Shofli/runs` under your local application data folder. Each watch saves
-`report.md` and `report.json` in its run's `shofli` folder.
+What stays: Zakira.Replay keeps each run, including any downloaded media, where your Zakira.Replay
+configuration says. Without one, runs go to `Shofli/runs` in your local application data folder:
+`%LOCALAPPDATA%\Shofli\runs` on Windows, `~/.local/share/Shofli/runs` on Linux, and
+`~/Library/Application Support/Shofli/runs` on macOS. Each watch saves `report.md` and `report.json`
+in its run's `shofli` folder.
 
-| Variable | What it does |
-|---|---|
-| `SHOFLI_MODEL`, `SHOFLI_REASONING` | The default model and reasoning effort. |
-| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.4` by default). |
-| `SHOFLI_COPILOT_HOME` | Copilot's home folder (otherwise `COPILOT_HOME`, then `~/.copilot`). |
+## FAQ
+
+**YouTube says "Sign in to confirm you're not a bot".**
+YouTube sometimes asks yt-dlp to prove it's human, more often on VPNs and corporate or cloud
+networks. Shofli handles the usual case by itself: it has yt-dlp also try YouTube's embedded and
+mobile clients, and it retries up to three times. If YouTube still insists, let yt-dlp borrow your
+browser's YouTube sign-in with `--cookies-from-browser firefox`. On Windows, Edge and Chrome lock
+their cookies while they're open, so close the browser first, or export your YouTube cookies to a
+file and pass `--cookies <file>`.
+
+**Can it watch age-restricted, private or members-only videos?**
+Yes, with the cookies of an account that can watch them: `--cookies-from-browser` or `--cookies`,
+as above.
+
+**It says there's no transcript.**
+The video has no captions, so Shofli judges it by its frames and metadata. `--stt` transcribes the
+audio locally instead. The first time, that downloads a Whisper model (several hundred MB), and
+transcribing takes a while.
+
+**yt-dlp fails with "Unable to extract", "nsig" or HTTP 403.**
+YouTube changed something, and yt-dlp needs an update:
+`dotnet dnx Zakira.Replay --yes -- deps install yt-dlp --force`. Also check that deno or node is
+installed.
+
+**The frames are block art instead of photos.**
+Your terminal doesn't support Sixel, or didn't say so. Windows Terminal 1.22+, WezTerm and foot do.
+`--image sixel` forces photos, and `--cell-size 9x18` corrects their size if your terminal doesn't
+report its cell size.
+
+**What's the `yt-dlp.conf` in Shofli's folder?**
+Shofli writes it to give yt-dlp the extra YouTube clients described above. yt-dlp reads it only
+when Zakira.Replay runs from Shofli's folder, so your own yt-dlp setup isn't affected.
+
+**Copilot says I'm not signed in, or the model isn't available.**
+`shofli --doctor` shows which account and model Shofli found, and `shofli --list-models` shows what
+your plan offers. Pick another model with `--model`, or set `SHOFLI_MODEL`.
 
 ## Development
 

@@ -14,5 +14,8 @@ The first release.
   support, and ASCII, no-motion and no-color fallbacks.
 - `--plain` and `--json` for scripts, `--doctor` for a preflight check, and `--demo` for a scripted
   show that needs no network and spends no tokens.
+- YouTube's sporadic "Sign in to confirm you're not a bot" check is handled: yt-dlp also tries
+  YouTube's embedded and mobile clients, and Shofli retries before giving up. Failures read as one
+  plain sentence, without local paths.
 - Ships as a dotnet tool with one package per platform, so `dnx Shofli` downloads only what your
   machine needs.

@@ -82,11 +82,11 @@ internal sealed class WatchView
                     view.EndedAt = now;
                 }
                 view.Status = stage.Status;
-                if (stage.Detail is not null) view.Detail = DisplayText.Sanitize(stage.Detail);
+                if (stage.Detail is not null) view.Detail = DisplayText.RedactHome(DisplayText.Sanitize(stage.Detail));
                 view.Progress = stage.Progress;
                 break;
             case LogEvent log:
-                Add(Log, new TimedLine(now, DisplayText.Sanitize(log.Text)), 60);
+                Add(Log, new TimedLine(now, DisplayText.RedactHome(DisplayText.Sanitize(log.Text))), 60);
                 break;
             case VideoInfoEvent info:
                 Video = Clean(info.Info);
@@ -102,15 +102,15 @@ internal sealed class WatchView
                 Add(Agent, new TimedLine(now, DisplayText.Sanitize(agent.Text), !agent.Thinking), 40);
                 break;
             case NoticeEvent notice:
-                Add(Notices, new TimedLine(now, DisplayText.Sanitize(notice.Text)), 12);
+                Add(Notices, new TimedLine(now, DisplayText.RedactHome(DisplayText.Sanitize(notice.Text))), 12);
                 break;
             case CompletedEvent completed:
                 Result = completed.Result;
                 FinishedAt = now;
                 break;
             case FailedEvent failed:
-                Error = DisplayText.Sanitize(failed.Message);
-                Hint = failed.Hint is null ? null : DisplayText.Sanitize(failed.Hint, keepNewLines: true);
+                Error = DisplayText.RedactHome(DisplayText.Sanitize(failed.Message));
+                Hint = failed.Hint is null ? null : DisplayText.RedactHome(DisplayText.Sanitize(failed.Hint, keepNewLines: true));
                 FinishedAt = now;
                 foreach (var stage in Stages.Where(s => s.Status == StageStatus.Active))
                     stage.Status = StageStatus.Failed;

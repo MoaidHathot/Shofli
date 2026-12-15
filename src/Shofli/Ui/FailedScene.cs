@@ -61,8 +61,8 @@ internal static class FailedScene
     {
         bool Has(string value) => text.Contains(value, StringComparison.OrdinalIgnoreCase);
         if (Has("Sign in to confirm") || Has("not a bot") || Has("cookies") || Has("age-restricted") || Has("confirm your age")
-            || Has("members-only"))
-            yield return "YouTube wants proof you're human: retry with --cookies-from-browser edge (or chrome, firefox).";
+            || Has("members-only") || Has("Private video") || Has("is private"))
+            yield return "Let me watch as you: retry with --cookies-from-browser firefox (or edge/chrome with that browser closed; they lock their cookies while open).";
         if (Has("HTTP Error 429") || Has("Too Many Requests") || Has("rate limit"))
             yield return "Rate limited. Give YouTube a minute, then retry.";
         if (Has("nsig") || Has("n challenge"))

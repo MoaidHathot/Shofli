@@ -27,6 +27,20 @@ internal static class DisplayText
         return builder.ToString();
     }
 
+    // Shows the user's home folder as ~, so error screens and live demos don't show a user name.
+    public static string RedactHome(string text) => RedactHome(text,
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    internal static string RedactHome(string text, string home)
+    {
+        if (string.IsNullOrEmpty(text) || home.TrimEnd('\\', '/').Length < 3)
+            return text;
+        home = home.TrimEnd('\\', '/');
+        text = text.Replace(home, "~", StringComparison.OrdinalIgnoreCase);
+        var forward = home.Replace('\\', '/');
+        return forward == home ? text : text.Replace(forward, "~", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static int Width(string text)
     {
         var width = 0;

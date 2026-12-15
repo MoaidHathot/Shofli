@@ -198,8 +198,8 @@ internal sealed class ShofliUi
             if (screen == Screen.Results)
                 watch.Apply(new CompletedEvent(DemoData.Result(question, TimeSpan.FromSeconds(74))), time - 10);
             if (screen == Screen.Failed)
-                watch.Apply(new FailedEvent("yt-dlp couldn't resolve this video.",
-                    "ERROR: [youtube] Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication."), time - 1);
+                watch.Apply(new FailedEvent("YouTube asked me to prove I'm not a bot.",
+                    "Sign in to confirm you're not a bot. This helps protect our community."), time - 1);
             state.Watch = watch;
         }
         state.Go(screen);

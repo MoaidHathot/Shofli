@@ -35,6 +35,7 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
 {
     private static readonly StageId[] AnalysisStages =
         [StageId.Summon, StageId.Probe, StageId.Captions, StageId.Media, StageId.Audio, StageId.Transcribe, StageId.Frames, StageId.Evidence];
+    internal const int BotCheckAttempts = 3;
     private readonly Dictionary<string, RgbImage> images = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> seenFrames = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock gate = new();
@@ -43,6 +44,9 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
     private StageId current = StageId.Summon;
     private volatile bool thumbnail;
     private volatile bool cached;
+
+    // The wait before a retry grows with each attempt.
+    internal TimeSpan RetryPause { get; init; } = TimeSpan.FromSeconds(2);
 
     public async Task RunAsync(ChannelWriter<WatchEvent> events, CancellationToken cancellationToken)
     {
@@ -75,6 +79,19 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
     private async Task RunCoreAsync(Stopwatch clock, CancellationToken cancellationToken)
     {
         using var watchers = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            await WatchAsync(clock, watchers, cancellationToken);
+        }
+        finally
+        {
+            // However the watch ended, nothing keeps polling its run folder afterwards.
+            await watchers.CancelAsync();
+        }
+    }
+
+    private async Task WatchAsync(Stopwatch clock, CancellationTokenSource watchers, CancellationToken cancellationToken)
+    {
         // If Copilot can't start (sign-in, model), stop the video analysis right away.
         using var analysis = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var quick = QuickMetadataAsync(watchers.Token);
@@ -84,40 +101,53 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
         Task? folderWatch = null;
 
         Emit(new StageEvent(StageId.Summon, StageStatus.Active, "waking up Zakira.Replay"));
-        var arguments = replay.AnalyzeArguments(request.Source, $"shofli-{Guid.NewGuid():N}"[..20]);
-        Emit(new LogEvent(replay.Describe(arguments)));
-        ReplayCommandResult result;
-        try
+        void OnReplayLine(string line)
         {
-            result = await replay.RunAsync(arguments, line =>
+            Emit(new LogEvent(line));
+            if (line.Contains("Reusing cached run", StringComparison.OrdinalIgnoreCase))
+                cached = true;
+            if (ReplayProgress.RunDirectory(line) is { } directory)
             {
-                Emit(new LogEvent(line));
-                if (line.Contains("Reusing cached run", StringComparison.OrdinalIgnoreCase))
-                    cached = true;
-                if (ReplayProgress.RunDirectory(line) is { } directory)
-                {
-                    lock (gate)
-                        folderWatch ??= WatchRunFolderAsync(directory, startedAt, watchers.Token);
-                    Advance(StageId.Probe, "asking yt-dlp what this is", null);
-                }
-                else if (ReplayProgress.Classify(line) is { } step)
-                    Advance(step.Stage, step.Detail, step.Progress);
-            }, analysis.Token);
-        }
-        catch (OperationCanceledException) when (warmup.IsFaulted && !cancellationToken.IsCancellationRequested)
-        {
-            await watchers.CancelAsync();
-            await warmup;
-            throw;
+                lock (gate)
+                    folderWatch ??= WatchRunFolderAsync(directory, startedAt, watchers.Token);
+                Advance(StageId.Probe, "asking yt-dlp what this is", null);
+            }
+            else if (ReplayProgress.Classify(line) is { } step)
+                Advance(step.Stage, step.Detail, step.Progress);
         }
 
-        using var json = result.TryParseJson();
-        var run = json is null ? null : ReplayArtifacts.ParseRun(json);
-        if (run is null || result.ExitCode != 0 && run.Status != "partial" || run.Status == "failed")
+        ReplayRun run;
+        for (var attempt = 1; ; attempt++)
         {
-            var tail = string.Join(Environment.NewLine, result.ErrorTail.TakeLast(6));
-            throw new WatchException(run?.FailureMessage ?? "Zakira.Replay couldn't watch this video.",
-                run?.FailureHint ?? (tail.Length > 0 ? tail : null));
+            var arguments = replay.AnalyzeArguments(request.Source, $"shofli-{Guid.NewGuid():N}"[..20]);
+            Emit(new LogEvent(replay.Describe(arguments)));
+            ReplayCommandResult result;
+            try
+            {
+                result = await replay.RunAsync(arguments, OnReplayLine, analysis.Token);
+            }
+            catch (OperationCanceledException) when (warmup.IsFaulted && !cancellationToken.IsCancellationRequested)
+            {
+                await watchers.CancelAsync();
+                await warmup;
+                throw;
+            }
+            using (var json = result.TryParseJson())
+            {
+                var parsed = json is null ? null : ReplayArtifacts.ParseRun(json);
+                if (parsed is not null && (result.ExitCode == 0 || parsed.Status == "partial") && parsed.Status != "failed")
+                {
+                    run = parsed;
+                    break;
+                }
+                var failure = ReplayFailure.From(parsed?.FailureMessage, parsed?.FailureHint, result.ErrorTail);
+                // YouTube's bot check is sporadic, so a second (or third) knock usually gets in.
+                if (!failure.BotCheck || attempt >= BotCheckAttempts)
+                    throw new WatchException(failure.Message, failure.Details);
+            }
+            Emit(new NoticeEvent($"YouTube thinks I'm a bot. Rude. Knocking again ({attempt + 1} of {BotCheckAttempts})..."));
+            Emit(new StageEvent(current, StageStatus.Active, "YouTube wants proof I'm human; trying again"));
+            await Task.Delay(RetryPause * attempt, analysis.Token);
         }
         foreach (var warning in run.Warnings)
             Emit(new NoticeEvent(warning));
