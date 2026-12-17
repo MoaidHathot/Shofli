@@ -77,7 +77,12 @@ internal sealed class TerminalSession : IDisposable
         {
             // Reserve the last column: a resize racing a write cannot trigger the
             // common bottom-right auto-wrap/scroll artifact at steady state.
-            return (Math.Clamp(Console.WindowWidth - 1, 1, 400), Math.Clamp(Console.WindowHeight, 1, 160));
+            var width = Math.Max(1, Console.WindowWidth - 1);
+            var height = Math.Max(1, Console.WindowHeight);
+            // Bound the backing buffers for implausible terminal reports without
+            // cutting off ordinary ultrawide or portrait windows on either axis.
+            const int maxCells = 262_144;
+            return (width, Math.Min(height, Math.Max(1, maxCells / width)));
         }
         catch (Exception ex) when (ex is IOException or PlatformNotSupportedException)
         {

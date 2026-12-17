@@ -7,7 +7,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>shofli</ToolCommandName>
     <PackageId>Shofli</PackageId>
-    <VersionPrefix>0.4.0</VersionPrefix>
+    <VersionPrefix>0.4.1</VersionPrefix>
     <Authors>Moaid Hathot</Authors>
     <Description>Shofli watches videos so you don't have to: paste a YouTube (or any) video link, optionally ask a question, and get an animated terminal show with a summary, the answer, and the key moments with frames. Powered by Zakira.Replay and the Copilot SDK.</Description>
     <PackageTags>video;youtube;summary;ai;copilot;terminal;tui;dotnet-tool;dnx</PackageTags>

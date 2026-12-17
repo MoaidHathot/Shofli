@@ -50,8 +50,20 @@ internal sealed partial class ShofliUi
             Panel.Doctor => ("PROJECTOR CHECK", "A quick look behind the curtain.", "↑↓ scroll   Esc back"),
             _ => ("THE REMOTE", "All the good buttons, in one place.", "↑↓ move   Enter select   Esc back")
         };
-        var width = Math.Min(c.Width - 2, panel is Panel.Actions or Panel.Revisit ? 76 : 108);
-        var height = Math.Min(c.Height - 2, panel is Panel.Revisit or Panel.Export ? 20 : panel == Panel.Actions ? 22 : 36);
+        // Content viewers benefit from the full viewport. Keep short dialogs compact.
+        var width = Math.Min(c.Width - 2, panel switch
+        {
+            Panel.Frames or Panel.Transcript or Panel.History => c.Width,
+            Panel.Actions or Panel.Revisit => 76,
+            _ => 108
+        });
+        var height = Math.Min(c.Height - 2, panel switch
+        {
+            Panel.Frames or Panel.Transcript or Panel.History or Panel.Ask => c.Height,
+            Panel.Revisit or Panel.Export => 20,
+            Panel.Actions => 22,
+            _ => 36
+        });
         var box = new Rect((c.Width - width) / 2, (c.Height - height) / 2, width, height);
         var paper = context.Paper;
         c.Box(box, theme.Primary, paper, BoxStyle.Rounded);
@@ -147,7 +159,10 @@ internal sealed partial class ShofliUi
                     y = Math.Max(y, end);
                     Write(settings[selected].Hint, theme.Warning, bottom - 1);
                     var o = state.Options;
-                    Line(bottom - 1, $"{o.Job}  ·  {o.Settings.Mode}  ·  {o.Settings.Budget(o.Frames)} frames  ·  {o.Settings.Range}  ·  {(Result is null ? "Esc to apply" : "R to rewatch")}", theme.Primary);
+                    var status = Pages[settingsPage] == "Terminal"
+                        ? $"Usable space: {c.Width} columns x {c.Height} rows  ·  {(native ? "Sixel" : "blocks")}"
+                        : $"{o.Job}  ·  {o.Settings.Mode}  ·  {o.Settings.Budget(o.Frames)} frames  ·  {o.Settings.Range}  ·  {(Result is null ? "Esc to apply" : "R to rewatch")}";
+                    Line(bottom - 1, status, theme.Primary);
                 }
                 break;
             case Panel.Ask:
@@ -194,10 +209,7 @@ internal sealed partial class ShofliUi
                 var area = new Rect(x, y, w, bottom - y - 3);
                 if (still is not null && area.Height > 0)
                 {
-                    var scale = Math.Min(area.Width / (double)still.Width, area.Height * 2.0 / still.Height);
-                    var sw = (int)(still.Width * scale);
-                    var sh = (int)(still.Height * scale / 2);
-                    context.Image(c, new Rect(area.X + (w - sw) / 2, area.Y + (area.Height - sh) / 2, sw, sh), still);
+                    context.Image(c, context.FitImage(area, still), still);
                     c.Hotspots.Add(new Hotspot(area, "send"));
                 }
                 else Widgets.Center(c, area, y + Math.Max(0, area.Height / 2), loading is null ? "Still unavailable" : "Developing…", theme.Muted);

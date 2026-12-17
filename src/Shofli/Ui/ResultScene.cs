@@ -14,11 +14,9 @@ internal static class ResultScene
         var state = ctx.State;
         var result = state.Watch!.Result!;
         var since = ctx.Snapshot ? 100 : time - state.ScreenSince;
-        Widgets.Backdrop(c, theme, time, ctx.Snapshot);
-        var layout = Layout.For(c);
+        var layout = Widgets.Card(c, ctx, "03", "The Verdict", "TL;DW");
         var card = layout.Card;
         var paper = ctx.Paper;
-        Widgets.Card(c, card, theme, time, "03", "The Verdict", "TL;DW", paper);
         ctx.Avatar.SetMood(Mood.Done, ctx.Snapshot ? time - 5 : time);
         ctx.Avatar.Excited = false;
         ctx.Avatar.Screen = result.Moments.FirstOrDefault(m => m.Image is not null)?.Image ?? state.Watch.Thumbnail;
@@ -26,22 +24,36 @@ internal static class ResultScene
         var x = card.X + 4;
         var inner = card.Width - 8;
         var roomy = card.Height >= 26;
-        var heroHeight = layout.Spacious ? 10 : roomy ? 8 : 3;
+        var heroHeight = layout.Spacious && card.Height >= 33 ? 10
+            : !layout.Compact && card.Height >= 31 ? 8 : card.Height >= 14 ? 3 : 1;
         Hero(c, ctx, new Rect(x, card.Y + 3, inner, heroHeight), result, since, layout);
         var top = card.Y + 3 + heroHeight + 1;
         var bottom = roomy ? card.Bottom - 4 : card.Bottom - 1;
         Widgets.Rule(c, x, top - 1, inner, theme, time, paper);
-        var split = !layout.Compact && inner >= 90 && bottom - top >= 15;
-        if (split)
+        var body = new Rect(x, top, inner, bottom - top);
+        if ((inner >= 90 && body.Height >= 15) || (inner >= 134 && body.Height >= 10))
         {
-            var leftWidth = (int)(inner * 0.46);
-            TextPanel(c, ctx, new Rect(x, top, leftWidth, bottom - top), result, since, tabs: false);
-            Moments(c, ctx, new Rect(x + leftWidth + 2, top, inner - leftWidth - 2, bottom - top), result, since, tabs: false);
+            // Spend extra width on navigation and the picture, not 150-character lines.
+            const int gap = 2;
+            var indexWidth = inner >= 200 && body.Height >= 18 && result.Moments.Count > 1 ? Math.Clamp(inner / 6, 38, 56) : 0;
+            var available = inner - (indexWidth > 0 ? indexWidth + gap : 0);
+            var leftWidth = Math.Min(82, (int)(available * 0.46));
+            TextPanel(c, ctx, body with { Width = leftWidth }, result, since, tabs: false);
+            Moments(c, ctx, new Rect(x + leftWidth + gap, top, available - leftWidth - gap, body.Height), result, since, tabs: false);
+            if (indexWidth > 0)
+                MomentIndex(c, ctx, new Rect(body.Right - indexWidth, top, indexWidth, body.Height), result);
+        }
+        else if (inner >= 28 && body.Height >= 34)
+        {
+            // Tall, narrow panes have room for both panels in a vertical split.
+            var pictureRows = Math.Min(body.Height * 3 / 5, inner * 9 / 32 + 10);
+            TextPanel(c, ctx, body with { Height = body.Height - pictureRows - 1 }, result, since, tabs: false);
+            Moments(c, ctx, new Rect(x, bottom - pictureRows, inner, pictureRows), result, since, tabs: false);
         }
         else if (state.MomentsFocused)
-            Moments(c, ctx, new Rect(x, top, inner, bottom - top), result, since, tabs: true);
+            Moments(c, ctx, body, result, since, tabs: true);
         else
-            TextPanel(c, ctx, new Rect(x, top, inner, bottom - top), result, since, tabs: true);
+            TextPanel(c, ctx, body, result, since, tabs: true);
         if (result.Stats is { } stats && roomy)
         {
             c.Text(x, card.Bottom - 3, $"[D] Evidence  {stats.Line}", theme.Primary, maxWidth: inner);
@@ -101,7 +113,7 @@ internal static class ResultScene
         Widgets.Stars(c, x, area.Y + 6, result.Rating, theme, Math.Clamp((since - 0.6) / 1.2, 0, 1));
         c.Text(x + 11, area.Y + 6, $"{result.Rating:0.#}/10", theme.Warning, CellStyle.Bold);
         var quoteX = x + titleWidth + 4;
-        var quoteWidth = area.Right - quoteX;
+        var quoteWidth = Math.Min(100, area.Right - quoteX);
         var lines = DisplayText.Wrap($"\u201C{verdict}\u201D", Math.Max(10, quoteWidth));
         var shown = (int)Math.Clamp((since - 0.3) * 70, 0, verdict.Length + 2);
         var used = 0;
@@ -131,7 +143,9 @@ internal static class ResultScene
     {
         var theme = ctx.Theme;
         var x = area.X + 2;
-        foreach (var (label, id, active) in new[] { ("ANSWER & SUMMARY", "tab-text", !moments), ("KEY MOMENTS", "tab-moments", moments) })
+        var summary = area.Width < 38 ? "SUMMARY" : "ANSWER & SUMMARY";
+        var highlights = area.Width < 28 ? "CLIPS" : "KEY MOMENTS";
+        foreach (var (label, id, active) in new[] { (summary, "tab-text", !moments), (highlights, "tab-moments", moments) })
         {
             var text = $" {label} ";
             c.Text(x, area.Y, text, active ? theme.Background : theme.Muted, CellStyle.Bold,
@@ -139,7 +153,7 @@ internal static class ResultScene
             c.Hotspots.Add(new Hotspot(new Rect(x, area.Y, text.Length, 1), id));
             x += text.Length + 1;
         }
-        c.Text(x + 1, area.Y, "Tab switches", theme.Muted, CellStyle.Italic, maxWidth: area.Right - x - 3);
+        if (area.Right - x >= 15) c.Text(x + 1, area.Y, "Tab switches", theme.Muted, CellStyle.Italic);
     }
 
     private static List<StyledLine> Content(WatchResult result, int width, Theme theme)
@@ -201,7 +215,11 @@ internal static class ResultScene
             Tabs(c, ctx, area, moments: false);
         var inner = area.Inset(2, 1);
         var lines = Content(result, inner.Width - 1, theme);
-        state.MaxScroll = Math.Max(0, lines.Count - inner.Height);
+        var maxScroll = Math.Max(0, lines.Count - inner.Height);
+        if (state.TextSize != (inner.Width, inner.Height) && state.MaxScroll > 0)
+            state.Scroll = (int)Math.Round((double)state.Scroll / state.MaxScroll * maxScroll);
+        state.TextSize = (inner.Width, inner.Height);
+        state.MaxScroll = maxScroll;
         state.Scroll = Math.Clamp(state.Scroll, 0, state.MaxScroll);
         // The text types itself out on arrival; scrolling or a snapshot shows it all.
         var budget = ctx.Snapshot || state.Scroll > 0 ? int.MaxValue : (int)Math.Max(0, (since - 0.9) * 420);
@@ -239,7 +257,42 @@ internal static class ResultScene
                 c.Set(inner.Right - 1 + 1, inner.Y + row, c.Ascii ? '|' : row + inner.Y >= top && row + inner.Y < top + thumb ? '┃' : '│',
                     row + inner.Y >= top && row + inner.Y < top + thumb ? theme.Primary : Rgb.Lerp(ctx.Paper, theme.Muted, 0.4));
         }
-        c.Hotspots.Add(new Hotspot(area, "text"));
+        c.Hotspots.Add(new Hotspot(tabs ? inner : area, "text"));
+    }
+
+    private static void MomentIndex(Canvas c, SceneContext ctx, Rect area, WatchResult result)
+    {
+        var theme = ctx.Theme;
+        var state = ctx.State;
+        Widgets.Panel(c, area, "JUMP TO", theme, ctx.Paper);
+        var inner = area.Inset(1, 1);
+        var count = result.Moments.Count;
+        var stride = Math.Clamp(inner.Height / count, 2, 6);
+        var visible = Math.Min(count, inner.Height / stride);
+        var first = Math.Clamp(state.SelectedMoment - visible / 2, 0, count - visible);
+        for (var i = first; i < first + visible; i++)
+        {
+            var moment = result.Moments[i];
+            var row = new Rect(inner.X, inner.Y + (i - first) * stride, inner.Width, stride);
+            var selected = i == state.SelectedMoment;
+            var color = selected ? theme.Accent : theme.Secondary;
+            if (selected || ctx.Hovered("moment", i))
+                c.Fill(row, Rgb.Lerp(ctx.Paper, color, selected ? 0.18 : 0.09));
+            if (selected) c.Set(row.X, row.Y, c.Ascii ? '>' : '▶', color);
+            var left = row.X + 2;
+            if (stride >= 4 && moment.Image is { } image)
+            {
+                var slot = new Rect(left, row.Y, Math.Min(16, row.Width / 3), stride - 1);
+                ctx.Image(c, ctx.FitImage(slot, image), image);
+                left = slot.Right + 2;
+            }
+            c.Text(left, row.Y, Time.Stamp(moment.Seconds), color, CellStyle.Bold);
+            var width = row.Right - left - 1;
+            var title = DisplayText.Wrap(DisplayText.Sanitize(moment.Title), width);
+            for (var j = 0; j < Math.Min(title.Count, Math.Max(1, stride - 2)); j++)
+                c.Text(left, row.Y + j + 1, title[j], selected ? theme.Text : theme.Muted, maxWidth: width);
+            c.Hotspots.Add(new Hotspot(row, "moment", i));
+        }
     }
 
     private static void Moments(Canvas c, SceneContext ctx, Rect area, WatchResult result, double since, bool tabs)
@@ -264,25 +317,22 @@ internal static class ResultScene
         const int timelineRows = 3;
         var body = inner.Height - timelineRows;
         // Short, wide panels put the frame beside the caption; tall ones stack them.
-        var horizontal = inner.Width >= 60 && body < 13;
+        var horizontal = inner.Width >= 60 && (body < 13 || inner.Width >= body * 6);
         Rect frame;
         int textX, textY, textWidth;
         if (horizontal)
         {
-            var height = Math.Max(3, body - 1);
-            var width = Math.Min(inner.Width / 2, (int)Math.Round(height * 32 / 9.0));
-            height = Math.Min(height, Math.Max(3, (int)Math.Round(width * 9 / 32.0)));
-            frame = new Rect(inner.X, inner.Y, width, height);
-            textX = frame.Right + 2;
+            var slot = new Rect(inner.X, inner.Y, inner.Width / 2, body - 1);
+            frame = ctx.FitImage(slot, moment.Image);
+            textX = slot.Right + 2;
             textY = inner.Y;
             textWidth = inner.Right - textX;
         }
         else
         {
             var height = body - 4;
-            var width = Math.Min(inner.Width, (int)Math.Round(height * 32 / 9.0));
-            height = Math.Min(height, Math.Max(0, (int)Math.Round(width * 9 / 32.0)));
-            frame = height >= 3 ? new Rect(inner.X + (inner.Width - width) / 2, inner.Y, width, height) : new Rect(inner.X, inner.Y, 0, 0);
+            frame = ctx.FitImage(inner with { Height = height }, moment.Image);
+            if (frame.Height < 3) frame = frame with { Height = 0 };
             textX = inner.X;
             textY = frame.Height > 0 ? frame.Bottom + 1 : inner.Y;
             textWidth = inner.Width;
@@ -315,7 +365,7 @@ internal static class ResultScene
         c.Text(textX + stamp.Length + 1, textY, titleLines[0], theme.Text, CellStyle.Bold, maxWidth: textWidth - stamp.Length - 1,
             link: result.Link(moment));
         var captionTop = textY + 1;
-        var captionBottom = inner.Bottom - timelineRows - (horizontal ? 0 : 0);
+        var captionBottom = inner.Bottom - timelineRows;
         var caption = DisplayText.Wrap(DisplayText.Sanitize(moment.Caption), Math.Max(4, textWidth));
         for (var i = 0; i < caption.Count && captionTop + i < captionBottom; i++)
             c.Text(textX, captionTop + i, caption[i], theme.Muted, maxWidth: textWidth);

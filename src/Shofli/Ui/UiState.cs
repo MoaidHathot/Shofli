@@ -176,6 +176,8 @@ internal sealed class UiState
     public double MomentChangedAt { get; set; }
     public int Scroll { get; set; }
     public int MaxScroll { get; set; }
+    public (int Width, int Height) TextSize { get; set; }
+    public int PageRows => Math.Max(1, TextSize.Height - 1);
     public bool MomentsFocused { get; set; } = true;
 
     public string? HoverId { get; set; }

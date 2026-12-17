@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+- Shofli adapts to the terminal as you resize it. The main card now grows beyond 132 columns and 40 rows. F5 → Terminal shows the available columns and rows.
+- The verdict uses extra room for a larger frame, more report text and a clickable **Jump to** list of moments. Tall panes stack the report and picture; small panes use tabs.
+- The frame viewer, transcript and library expand with the window. Photos fit the available space using the terminal's cell proportions.
+
 ## [0.4.0]
 
 - Full-duration visual overviews, chapter-aware long transcripts, bounded sampling, original audio and partial-run recovery with Zakira.Replay 0.17.6.

@@ -10,9 +10,16 @@ internal static class Widgets
     public static char Spin(double time, bool ascii) => ascii ? "|/-\\"[(int)(time * 10) % 4] : Spinner[(int)(time * 12) % Spinner.Length];
 
     // The card: a framed surface with accented corners, a header and a glowing rule.
-    public static void Card(Canvas c, Rect area, Theme theme, double time, string index, string title, string center, Rgb paper)
+    public static Layout Card(Canvas c, SceneContext ctx, string index, string title, string center)
     {
-        c.Box(area, Rgb.Lerp(paper, theme.Secondary, 0.42), paper);
+        var layout = Layout.For(c);
+        var area = layout.Card;
+        var theme = ctx.Theme;
+        var time = ctx.Time;
+        var paper = ctx.Paper;
+        c.Clear(paper);
+        Backdrop(c, theme, time, ctx.Snapshot, area);
+        c.Box(area, Rgb.Lerp(paper, theme.Secondary, 0.42));
         Corner(c, area.X, area.Y, theme.Primary, paper, true);
         Corner(c, area.Right - 1, area.Bottom - 1, theme.Secondary, paper, false);
         c.Text(area.X + 3, area.Y + 1, $" {index} ", theme.Background, CellStyle.Bold, background: theme.Primary);
@@ -28,6 +35,7 @@ internal static class Widgets
         c.Text(area.Right - name.Length - 4, area.Y + 1, name, theme.Primary, CellStyle.Bold,
             background: Rgb.Lerp(paper, theme.Primary, 0.1));
         Rule(c, area.X + 3, area.Y + 2, area.Width - 6, theme, time, paper);
+        return layout;
     }
 
     public static void Rule(Canvas c, int x, int y, int width, Theme theme, double time, Rgb paper)
@@ -49,16 +57,23 @@ internal static class Widgets
         c.Set(x, y + (upper ? 1 : -1), c.Ascii ? '|' : '┃', color, paper);
     }
 
-    public static void Backdrop(Canvas c, Theme theme, double time, bool snapshot)
+    private static void Backdrop(Canvas c, Theme theme, double time, bool snapshot, Rect card)
     {
-        c.Clear(theme.Background);
+        // The card covers nearly the entire viewport. Animate just the exposed margins.
+        var ripple = Math.Sin(time * 0.12) * 0.06;
+        var drift = Math.Cos(time * 0.1) * 0.04;
         for (var y = 0; y < c.Height; y++)
         for (var x = 0; x < c.Width; x++)
         {
+            if (x == card.X && y >= card.Y && y < card.Bottom)
+            {
+                x = card.Right - 1;
+                continue;
+            }
             var u = x / (double)c.Width;
             var v = y / (double)c.Height;
-            var band = Math.Exp(-Math.Pow(u - v * 0.34 - 0.15 - Math.Sin(time * 0.12) * 0.06, 2) * 55);
-            var second = Math.Exp(-Math.Pow(u + v * 0.25 - 0.94 - Math.Cos(time * 0.1) * 0.04, 2) * 60);
+            var band = Math.Exp(-Math.Pow(u - v * 0.34 - 0.15 - ripple, 2) * 55);
+            var second = Math.Exp(-Math.Pow(u + v * 0.25 - 0.94 - drift, 2) * 60);
             var color = Rgb.Lerp(theme.Background, theme.Primary, Math.Floor(band * 32) / 32 * 0.06);
             color = Rgb.Lerp(color, theme.Secondary, Math.Floor(second * 32) / 32 * 0.075);
             c.Set(x, y, ' ', default, color);
@@ -67,6 +82,7 @@ internal static class Widgets
         {
             var x = (i * 71 + 13) % c.Width;
             var y = (i * i * 7 + 5) % c.Height;
+            if (card.Contains(x, y)) continue;
             var sparkle = snapshot ? 0.3 : 0.18 + Math.Round((Math.Sin(time * 0.7 + i) + 1) * 2) / 4 * 0.3;
             c.Set(x, y, i % 9 == 0 ? '+' : c.Ascii ? '.' : '·', Rgb.Lerp(theme.Background, theme.Secondary, sparkle));
         }
@@ -117,7 +133,7 @@ internal static class Widgets
         var border = focused ? theme.Primary : hovered ? Rgb.Lerp(theme.Muted, theme.Primary, 0.5) : Rgb.Lerp(paper, theme.Muted, 0.6);
         if (!valid) border = theme.Danger;
         c.Text(area.X, area.Y, label, focused ? theme.Primary : theme.Muted, CellStyle.Bold);
-        if (hint is not null)
+        if (hint is not null && label.Length + 2 + DisplayText.Width(hint) <= area.Width)
             c.Text(area.X + label.Length + 2, area.Y, hint, theme.Muted, CellStyle.Italic);
         var box = new Rect(area.X, area.Y + 1, area.Width, 3);
         c.Box(box, border, Rgb.Lerp(paper, theme.Background, focused ? 0.55 : 0.35), focused ? BoxStyle.Heavy : BoxStyle.Rounded);

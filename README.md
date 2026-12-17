@@ -62,6 +62,11 @@ Once per machine:
 
 ## The show
 
+Shofli adapts to the terminal pane as you resize it. The verdict uses tabs in small panes,
+stacks the report and frame in tall panes, and adds a clickable **Jump to** list when there's
+room on the right. **F5 → Terminal** shows the usable columns and rows. Shofli reserves the
+last column to avoid wrapping at the bottom of the terminal.
+
 **The card.** A little critter glued to its TV, a link field, a question field, and a big button.
 Run `shofli` with no arguments to get here.
 

@@ -8,22 +8,21 @@ internal static class FailedScene
     {
         var theme = ctx.Theme;
         var watch = ctx.State.Watch!;
-        Widgets.Backdrop(c, theme, ctx.Time, ctx.Snapshot);
-        var layout = Layout.For(c);
+        var layout = Widgets.Card(c, ctx, "!!", "No signal", "OOPS");
         var card = layout.Card;
         var paper = ctx.Paper;
-        Widgets.Card(c, card, theme, ctx.Time, "!!", "No signal", "OOPS", paper);
         ctx.Avatar.SetMood(Mood.Error, ctx.Time);
-        var x = card.X + 4;
-        var width = card.Width - 8;
+        var form = layout.Form;
+        var x = form.X + 4;
+        var width = form.Width - 8;
         if (!layout.Compact)
         {
-            var avatar = new Rect(x, card.Y + 4, layout.Spacious ? 34 : 26, layout.Spacious ? 14 : 10);
+            var avatar = new Rect(x, form.Y + 4, layout.SidebarWidth, layout.SidebarWidth * 13 / 32);
             ctx.Avatar.Draw(c, avatar, theme, ctx.Time, paper);
             x = avatar.Right + 5;
-            width = card.Right - 5 - x;
+            width = form.Right - 5 - x;
         }
-        var y = card.Y + 4;
+        var y = form.Y + 4;
         if (card.Height >= 24)
         {
             var danger = theme with { Primary = theme.Danger, Secondary = theme.Warning, Accent = theme.Danger };

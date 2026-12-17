@@ -47,11 +47,9 @@ internal static class WatchScene
         var theme = ctx.Theme;
         var time = ctx.Time;
         var watch = ctx.State.Watch!;
-        Widgets.Backdrop(c, theme, time, ctx.Snapshot);
-        var layout = Layout.For(c);
+        var layout = Widgets.Card(c, ctx, "02", "Watching", "SHOFLI");
         var card = layout.Card;
         var paper = ctx.Paper;
-        Widgets.Card(c, card, theme, time, "02", "Watching", "SHOFLI", paper);
         ctx.Avatar.SetMood(MoodFor(watch), time);
         ctx.Avatar.Excited = false;
         ctx.Avatar.Screen = ScreenImage(watch, time);
@@ -61,13 +59,14 @@ internal static class WatchScene
             Compact(c, ctx, card, paper);
             return;
         }
-        var leftWidth = layout.Spacious ? 34 : 28;
+        var leftWidth = layout.Spacious ? layout.SidebarWidth : 28;
         var x = card.X + 4;
         var top = card.Y + 4;
         var roomy = card.Height >= 26;
         var progressRow = roomy ? card.Bottom - 4 : card.Bottom - 2;
         var bottom = progressRow - 1;
-        var avatar = new Rect(x, top, leftWidth, Math.Min(layout.Spacious ? 13 : 9, Math.Max(5, bottom - top - 8)));
+        var available = bottom - top;
+        var avatar = new Rect(x, top, leftWidth, Math.Min(layout.Spacious ? leftWidth * 13 / 32 : 9, Math.Max(5, available - 8)));
         ctx.Avatar.Draw(c, avatar, theme, time, paper);
         var status = Status(watch, time);
         c.Set(x, avatar.Bottom + 1, Widgets.Spin(time, c.Ascii), theme.Primary);
@@ -80,10 +79,10 @@ internal static class WatchScene
 
         var rx = x + leftWidth + 4;
         var rw = card.Right - 4 - rx;
-        var cardHeight = Math.Clamp(layout.Spacious ? 14 : 11, 6, Math.Max(6, bottom - top - 6));
+        var cardHeight = Math.Clamp(layout.Spacious ? Math.Clamp(available * 2 / 5, 14, 32) : 11, 6, Math.Max(6, available - 6));
         VideoCard(c, ctx, new Rect(rx, top, rw, cardHeight), watch);
         var cursor = top + cardHeight + 1;
-        var stripHeight = layout.Spacious ? 7 : 5;
+        var stripHeight = layout.Spacious ? Math.Clamp((available - cardHeight) / 3, 7, 16) : 5;
         if (bottom - cursor >= stripHeight)
         {
             Filmstrip(c, ctx, new Rect(rx, cursor, rw, stripHeight), watch);
@@ -116,13 +115,14 @@ internal static class WatchScene
             return;
         c.Text(area.X, area.Y, "P I P E L I N E", theme.Muted);
         var visible = watch.Stages.Where(s => s.Status != StageStatus.Skipped || area.Height - 2 >= watch.Stages.Length).ToList();
-        var rows = Math.Min(visible.Count, area.Height - 2);
+        var stride = area.Height - 2 >= visible.Count * 2 ? 2 : 1;
+        var rows = Math.Min(visible.Count, (area.Height - 2) / stride);
         var active = Math.Max(0, visible.FindIndex(s => s.Status == StageStatus.Active));
         var first = Math.Clamp(active - rows / 2, 0, Math.Max(0, visible.Count - rows));
         for (var i = 0; i < rows; i++)
         {
             var stage = visible[first + i];
-            var y = area.Y + 2 + i;
+            var y = area.Y + 2 + i * stride;
             var (glyph, color) = stage.Status switch
             {
                 StageStatus.Done => (c.Ascii ? '+' : '✓', theme.Success),
@@ -258,9 +258,8 @@ internal static class WatchScene
         var status = watch.Coverage is { } stats ? stats.Line : count == 0 ? "nothing yet - patience, popcorn" : $"{watch.FrameCount} so far";
         c.Hotspots.Add(new Hotspot(new Rect(area.X, area.Y, area.Width, 1), "evidence"));
         c.Text(area.X + 13, area.Y, status, count == 0 ? theme.Muted : theme.Text, CellStyle.Italic, maxWidth: area.Width - 13);
-        var thumbWidth = Math.Max(8, Math.Min(16, (area.Height - 2) * 32 / 9));
         var thumbHeight = Math.Max(2, area.Height - 3);
-        thumbWidth = Math.Max(8, (int)Math.Round(thumbHeight * 32 / 9.0));
+        var thumbWidth = Math.Max(8, (int)Math.Round(thumbHeight * 32 / 9.0));
         var slots = Math.Max(1, (area.Width + 2) / (thumbWidth + 2));
         var frames = watch.Frames.Skip(Math.Max(0, count - slots)).ToList();
         for (var i = 0; i < slots; i++)

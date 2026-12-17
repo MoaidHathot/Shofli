@@ -159,7 +159,7 @@ internal sealed partial class ShofliUi
             {
                 reportRevision = reports.Revision;
                 native = reports.UseSixel(display, ascii);
-                writer.ImagePixels = reports.ImagePixels(display);
+                context.ImagePixels = writer.ImagePixels = reports.ImagePixels(display);
                 writer.SixelDisplayMode = reports.SixelDisplayMode;
                 dirty = true;
             }
@@ -270,6 +270,14 @@ internal sealed partial class ShofliUi
         context.Time = state.Time;
         context.Snapshot = snapshot || state.Paused;
         var canvas = new Canvas(width, height) { Ascii = ascii };
+        if (width < 32 || height < 16)
+        {
+            // Minimized or mid-resize: keep the session alive and discard stale hit targets.
+            canvas.Clear(theme.Background);
+            Widgets.Center(canvas, canvas.Bounds, canvas.Height / 2, "Resize to 32 x 16", theme.Primary);
+            lastCanvas = canvas;
+            return canvas;
+        }
         if (state.Paused) transition = null;
         if (transition is { } t)
         {
@@ -643,11 +651,11 @@ internal sealed partial class ShofliUi
                 break;
             case ConsoleKey.PageUp:
                 state.MomentsFocused = false;
-                state.Scroll = Math.Max(0, state.Scroll - 10);
+                state.Scroll = Math.Max(0, state.Scroll - state.PageRows);
                 break;
             case ConsoleKey.PageDown or ConsoleKey.Spacebar:
                 state.MomentsFocused = false;
-                state.Scroll = Math.Min(state.MaxScroll, state.Scroll + 10);
+                state.Scroll = Math.Min(state.MaxScroll, state.Scroll + state.PageRows);
                 break;
             case ConsoleKey.Home:
                 state.Scroll = 0;

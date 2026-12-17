@@ -9,13 +9,14 @@ namespace Shofli.Terminal;
 // library or external encoder is needed at runtime.
 internal sealed class SixelEncoder
 {
+    internal const int MaxSide = 2048;
     private readonly Dictionary<(int Image, int Width, int Height, Rgb Matte), string> cache = new();
     private readonly LinkedList<(int Image, int Width, int Height, Rgb Matte)> order = new();
 
     public string Encode(RgbImage image, int width, int height, Rgb matte, float cornerRadius = 0)
     {
-        width = Math.Clamp(width, 1, 2048);
-        height = Math.Clamp(height, 1, 2048);
+        width = Math.Clamp(width, 1, MaxSide);
+        height = Math.Clamp(height, 1, MaxSide);
         var key = (image.Id, width, height, matte);
         if (cache.TryGetValue(key, out var saved))
             return saved;

@@ -36,6 +36,73 @@ public sealed class SceneTests
         Assert.Equal(height, lines.Count);
     }
 
+    [Fact]
+    public void VerdictReflowsOnResizeWithoutLosingSelectionOrHidingTheEndOfTheReport()
+    {
+        var watch = new WatchView { Source = DemoData.Source };
+        var result = DemoData.Result(null, TimeSpan.Zero) with { Summary = string.Join('\n', Enumerable.Repeat("One more chapter", 60)) };
+        watch.Apply(new CompletedEvent(result), 0);
+        var state = new UiState { Watch = watch, SelectedMoment = 5 };
+        var ctx = new SceneContext { State = state, Avatar = new(), Confetti = new(), Version = "test", Snapshot = true, NativeImages = true };
+        Canvas RenderAt(int columns, int rows)
+        {
+            var canvas = new Canvas(columns, rows);
+            ResultScene.Render(canvas, ctx);
+            Assert.Equal(5, state.SelectedMoment);
+            Assert.All(canvas.Images, image =>
+            {
+                Assert.True(canvas.Bounds.Contains(image.X, image.Y));
+                Assert.True(canvas.Bounds.Contains(image.X + image.Columns - 1, image.Y + image.Rows - 1));
+            });
+            return canvas;
+        }
+
+        var normal = RenderAt(132, 42);
+        var frame = Assert.Single(normal.Images);
+        var oldScroll = state.MaxScroll;
+        state.Scroll = oldScroll;
+        var wide = RenderAt(266, 69);
+        Assert.True(state.MaxScroll < oldScroll);
+        Assert.Equal(state.MaxScroll, state.Scroll);
+        var picture = Assert.Single(wide.Hotspots, h => h.Id == "frame").Area;
+        Assert.True(picture.Width >= 2 * frame.Columns && picture.Height >= 2 * frame.Rows);
+        var jumps = wide.Hotspots.Where(h => h.Id == "moment" && h.Area.X >= picture.Right).ToArray();
+        Assert.Equal(result.Moments.Count, jumps.Length);
+        foreach (var target in jumps)
+        {
+            Assert.Equal("moment", wide.HitTest(target.Area.X + 1, target.Area.Y, out var index));
+            Assert.Equal(target.Index, index);
+        }
+
+        var tall = RenderAt(72, 68);
+        Assert.True(Assert.Single(tall.Hotspots, h => h.Id == "text").Area.Bottom <= Assert.Single(tall.Images).Y);
+        var narrow = RenderAt(80, 24);
+        Assert.Contains(narrow.Hotspots, h => h.Id == "tab-text");
+        state.MomentsFocused = false;
+        var tab = Assert.Single(RenderAt(80, 24).Hotspots, h => h.Id == "tab-moments");
+        Assert.Equal("tab-moments", RenderAt(80, 24).HitTest(tab.Area.X, tab.Area.Y, out _));
+    }
+
+    [Theory]
+    [InlineData(90, 160, 9, 21)]
+    [InlineData(160, 90, 12, 18)]
+    [InlineData(160, 90, 20, 40)]
+    public void LargeImagesFitInPixelsForDifferentTerminalFonts(int width, int height, int cellWidth, int cellHeight)
+    {
+        var ctx = new SceneContext
+        {
+            State = new(), Avatar = new(), Confetti = new(), Version = "test", NativeImages = true,
+            ImagePixels = new CellPixels(cellWidth, cellHeight)
+        };
+        var image = new RgbImage(width, height, new byte[width * height * 3]);
+        var area = new Rect(5, 7, 260, 70);
+        var frame = ctx.FitImage(area, image);
+        Assert.Equal(frame, frame.Intersect(area));
+        Assert.InRange(frame.Width * cellWidth, 1, SixelEncoder.MaxSide);
+        Assert.InRange(frame.Height * cellHeight, 1, SixelEncoder.MaxSide);
+        Assert.InRange(Math.Abs(frame.Height * cellHeight - (double)frame.Width * cellWidth * height / width), 0, cellHeight);
+    }
+
     [Theory]
     [InlineData("intake", "GO WATCH IT")]
     [InlineData("watching", "The Physics of Popcorn")]

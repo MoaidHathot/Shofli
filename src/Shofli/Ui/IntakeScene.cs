@@ -1,5 +1,6 @@
 using Shofli.Imaging;
 using Shofli.Rendering;
+using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli.Ui;
@@ -13,14 +14,30 @@ internal sealed class SceneContext
     public Theme Theme { get; set; } = Theme.All[0];
     public double Time { get; set; }
     public bool NativeImages { get; set; }
+    public CellPixels ImagePixels { get; set; } = new(10, 20);
     public bool Snapshot { get; set; }
     public bool Mouse { get; set; } = true;
 
     public Rgb Paper => Rgb.Lerp(Theme.Surface, Theme.Background, 0.35);
 
+    // Fit the source aspect in character cells. Blocks have 2x4 samples per cell;
+    // Sixel uses the actual pixel size reported by the terminal (or --cell-size).
+    public Rect FitImage(Rect bounds, RgbImage? image)
+    {
+        if (bounds.IsEmpty) return new Rect(bounds.X, bounds.Y, 0, 0);
+        var cells = NativeImages ? ImagePixels : new CellPixels(2, 4);
+        var aspect = (image is null ? 16.0 / 9 : (double)image.Width / image.Height) * cells.Height / cells.Width;
+        var maxWidth = NativeImages ? Math.Min(bounds.Width, SixelEncoder.MaxSide / cells.Width) : bounds.Width;
+        var maxHeight = NativeImages ? Math.Min(bounds.Height, SixelEncoder.MaxSide / cells.Height) : bounds.Height;
+        var width = (int)Math.Clamp(Math.Round(maxHeight * aspect), 1, maxWidth);
+        var height = (int)Math.Clamp(Math.Round(width / aspect), 1, maxHeight);
+        return new Rect(bounds.X + (bounds.Width - width) / 2, bounds.Y + (bounds.Height - height) / 2, width, height);
+    }
+
     // A photo: a native Sixel placement when the terminal supports it, quadrant blocks otherwise.
     public void Image(Canvas c, Rect area, RgbImage image)
     {
+        area = area.Intersect(c.Bounds);
         if (area.Width < 2 || area.Height < 1)
             return;
         if (NativeImages && !c.Ascii)
@@ -37,15 +54,28 @@ internal sealed class SceneContext
 
 internal readonly record struct Layout(Rect Card, bool Spacious, bool Compact)
 {
+    // Let the mascot grow with both axes. Keep short forms centered and readable
+    // without imposing their dimensions on the workspace or its footer.
+    public int SidebarWidth => Spacious ? Math.Clamp(Math.Min(Card.Width / 4, Card.Height), 34, 64) : 26;
+    public Rect Form
+    {
+        get
+        {
+            const int maxFieldWidth = 110;
+            var formWidth = maxFieldWidth + (Compact ? 6 : SidebarWidth + 14);
+            var formHeight = Math.Max(40, SidebarWidth * 13 / 32 + 26);
+            return Card.Inset(Math.Max(0, (Card.Width - formWidth) / 2), Math.Max(0, (Card.Height - formHeight) / 2));
+        }
+    }
+
     public static Layout For(Canvas c)
     {
         var spacious = c.Width >= 104 && c.Height >= 34;
         var compact = c.Width < 76 || c.Height < 24;
-        var width = Math.Min(spacious ? 132 : 118, c.Width - (spacious ? 4 : 2));
-        var height = Math.Min(spacious ? 40 : 34, c.Height - 3);
-        var x = (c.Width - width) / 2;
-        var y = Math.Max(0, (c.Height - height - 2) / 2);
-        return new Layout(new Rect(x, y, Math.Max(10, width), Math.Max(8, height)), spacious, compact);
+        var x = spacious ? Math.Clamp(c.Width / 64, 2, 4) : 1;
+        var y = c.Height >= 44 ? 1 : 0;
+        // One blank row, the keyboard shortcuts and one trailing row below the card.
+        return new Layout(new Rect(x, y, Math.Max(1, c.Width - 2 * x), Math.Max(1, c.Height - y - 3)), spacious, compact);
     }
 }
 
@@ -84,11 +114,9 @@ internal static class IntakeScene
         var theme = ctx.Theme;
         var time = ctx.Time;
         var state = ctx.State;
-        Widgets.Backdrop(c, theme, time, ctx.Snapshot);
-        var layout = Layout.For(c);
+        var layout = Widgets.Card(c, ctx, "01", "Shofli", "SHOFLI");
         var card = layout.Card;
         var paper = ctx.Paper;
-        Widgets.Card(c, card, theme, time, "01", "Shofli", "SHOFLI", paper);
 
         var urlValid = state.Url.IsEmpty || VideoSource.TryParse(state.Url.Text, out _, out _);
         var hoverGo = ctx.Hovered("go");
@@ -105,46 +133,49 @@ internal static class IntakeScene
         ctx.Avatar.SetMood(!state.Url.IsEmpty && urlValid ? Mood.Eager : Mood.Idle, time);
 
         // Fields and the button always fit; the title block, tips and breadcrumb take what's left.
-        var contentTop = card.Y + 4;
+        var form = layout.Form;
+        var contentTop = form.Y + (form.Height < 19 ? 3 : 4);
         var breadcrumb = card.Height >= 26;
-        var contentBottom = breadcrumb ? card.Bottom - 3 : card.Bottom - 1;
+        var contentBottom = breadcrumb ? form.Bottom - 3 : form.Bottom - 1;
         var rows = contentBottom - contentTop;
         const int formRows = 14;
+        var fieldSpacing = rows < formRows ? 4 : 5;
         var titleRows = rows >= formRows + 9 ? 9 : rows >= formRows + 6 ? 6 : rows >= formRows + 2 ? 2 : 0;
         int fieldX, fieldWidth, y;
         if (!layout.Compact)
         {
-            var avatarWidth = layout.Spacious ? 34 : 26;
-            var avatarHeight = Math.Min(layout.Spacious ? 15 : 11, Math.Max(6, rows - 6));
-            var avatar = new Rect(card.X + 4, contentTop, avatarWidth, avatarHeight);
+            var avatarWidth = layout.SidebarWidth;
+            var avatarHeight = Math.Min(avatarWidth * 13 / 32 + 1, Math.Max(6, rows - 6));
+            var avatar = new Rect(form.X + 4, contentTop, avatarWidth, avatarHeight);
             ctx.Avatar.Draw(c, avatar, theme, time, paper);
             var bubbleRows = Math.Min(layout.Spacious ? 5 : 4, contentBottom - avatar.Bottom - 1);
-            var bubble = new Rect(card.X + 4, avatar.Bottom + 1, avatarWidth, bubbleRows);
+            var bubble = new Rect(avatar.X, avatar.Bottom + 1, avatarWidth, bubbleRows);
             if (bubbleRows >= 3)
                 Widgets.Bubble(c, bubble, Line(ctx), theme, paper, Math.Clamp((time % 5.5) / 0.9, 0, 1), tailLeft: false);
             if (layout.Spacious && contentBottom - bubble.Bottom >= 7)
-                Tips(c, new Rect(card.X + 4, bubble.Bottom + 1, avatarWidth, contentBottom - bubble.Bottom - 1), theme);
+                Tips(c, new Rect(avatar.X, bubble.Bottom + 1, avatarWidth, contentBottom - bubble.Bottom - 1), theme);
             fieldX = avatar.Right + 5;
-            fieldWidth = card.Right - 5 - fieldX;
+            fieldWidth = form.Right - 5 - fieldX;
         }
         else
         {
-            fieldX = card.X + 3;
-            fieldWidth = card.Width - 6;
+            fieldX = form.X + 3;
+            fieldWidth = form.Width - 6;
         }
-        y = contentTop;
+        y = contentTop + Math.Max(0, (rows - 31) / 2);
+        if (fieldWidth < PixelFont.Measure("SHOFLI") + 1) titleRows = Math.Min(titleRows, 2);
         var reveal = ctx.Snapshot || state.Screen != Screen.Intake ? 1 : Math.Clamp((time - state.ScreenSince) / 0.6, 0, 1);
         if (titleRows == 9)
         {
             c.Text(fieldX, y, "I  W A T C H   I T   S O   Y O U   D O N ' T   H A V E   T O", theme.Muted, maxWidth: fieldWidth);
             PixelFont.Draw(c, fieldX, y + 2, "SHOFLI", theme, time * 0.32, reveal: reveal);
-            Pronunciation(c, fieldX + 39, y + 3, card.Right - 5, theme);
+            Pronunciation(c, fieldX + 39, y + 3, form.Right - 5, theme);
             c.Text(fieldX, y + 7, "Paste a video link. Ask a question if you have one. Grab popcorn.", theme.Primary, maxWidth: fieldWidth);
         }
         else if (titleRows == 6)
         {
             PixelFont.Draw(c, fieldX, y, "SHOFLI", theme, time * 0.32, reveal: reveal);
-            Pronunciation(c, fieldX + 39, y + 1, card.Right - 5, theme);
+            Pronunciation(c, fieldX + 39, y + 1, form.Right - 5, theme);
         }
         else if (titleRows == 2)
             c.Text(fieldX, y, layout.Compact ? Line(ctx) : "Paste a video link. Ask a question if you have one.", theme.Primary,
@@ -159,19 +190,23 @@ internal static class IntakeScene
         };
         Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), sourceLabel, hint, state.Url,
             "https://www.youtube.com/watch?v=...", theme, time, state.Focus == 0, ctx.Hovered("url"), urlValid, "url", paper);
-        y += 5;
+        y += fieldSpacing;
         Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "QUESTION", "optional", state.Question,
             "What's the main argument? Is it worth my time? What did they announce?", theme, time, state.Focus == 1,
             ctx.Hovered("question"), true, "question", paper);
-        y += 5;
+        y += fieldSpacing;
         var pressed = time - state.PressedAt < 0.18;
         var goWidth = Math.Min(24, fieldWidth - 4);
-        Widgets.Button(c, new Rect(fieldX + 2, y, goWidth, 3), c.Ascii ? ">  GO WATCH IT" : "▶  GO WATCH IT", theme, time,
+        var buttonHeight = contentBottom - y < 3 ? 1 : 3;
+        Widgets.Button(c, new Rect(fieldX + 2, y, goWidth, buttonHeight), c.Ascii ? ">  GO WATCH IT" : "▶  GO WATCH IT", theme, time,
             state.Focus == 2, hoverGo, pressed, !state.Url.IsEmpty && urlValid, "go");
-        var chipX = fieldX + goWidth + 6;
-        Chip(c, ref chipX, y, "MODEL", state.Model, theme, paper, state.Focus == 3, ctx.Hovered("model"), "model", card.Right - 4);
-        Chip(c, ref chipX, y, "REASONING", state.Effort, theme, paper, state.Focus == 4, ctx.Hovered("effort"), "effort", card.Right - 4);
-        y += 4;
+        if (buttonHeight == 3)
+        {
+            var chipX = fieldX + goWidth + 6;
+            Chip(c, ref chipX, y, "MODEL", state.Model, theme, paper, state.Focus == 3, ctx.Hovered("model"), "model", form.Right - 4);
+            Chip(c, ref chipX, y, "REASONING", state.Effort, theme, paper, state.Focus == 4, ctx.Hovered("effort"), "effort", form.Right - 4);
+        }
+        y += buttonHeight + 1;
         if (state.IntakeError is { } error && time - state.IntakeErrorAt < 6)
             c.Text(fieldX, y, error, theme.Danger, CellStyle.Bold, maxWidth: fieldWidth);
         else if (state.Notice is { } notice)
@@ -271,6 +306,14 @@ internal static class IntakeScene
         var y = card.Bottom - 2;
         var x = card.X + 4;
         string[] steps = ["01 PASTE", "02 WATCH", "03 VERDICT"];
+        var tag = $"shofli v{version}";
+        if (card.Width < 8 + tag.Length + steps.Sum(step => step.Length + 4))
+        {
+            c.Text(x, y, $" {steps[active]} ", theme.Background, CellStyle.Bold, background: theme.Primary);
+            if (card.Width >= 10 + tag.Length + steps[active].Length)
+                c.Text(card.Right - tag.Length - 4, y, tag, theme.Muted);
+            return;
+        }
         for (var i = 0; i < steps.Length; i++)
         {
             if (i == active)
@@ -279,7 +322,6 @@ internal static class IntakeScene
                 c.Text(x + 1, y, steps[i], theme.Muted);
             x += steps[i].Length + 4;
         }
-        var tag = $"shofli v{version}";
         c.Text(card.Right - tag.Length - 4, y, tag, theme.Muted);
     }
 }
