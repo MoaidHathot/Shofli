@@ -15,7 +15,9 @@ param(
     [Parameter(Mandatory)]
     [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')]
     [string] $Version,
-    [string] $Source
+    [string] $Source,
+    [ValidateSet('Shofli', 'tldw')]
+    [string] $Package = 'Shofli'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +28,7 @@ $env:DOTNET_NOLOGO = '1'
 
 # Returns stdout and stderr separately, with escape sequences stripped from both.
 function Invoke-Shofli([string[]] $Arguments) {
-    $lines = & dotnet dnx --source $Source "Shofli@$Version" --yes -- @Arguments 2>&1
+    $lines = & dotnet dnx --source $Source "$Package@$Version" --yes -- @Arguments 2>&1
     $exitCode = $LASTEXITCODE
     $output = [Text.StringBuilder]::new()
     $errors = [Text.StringBuilder]::new()
@@ -48,7 +50,20 @@ function Assert-Shofli([string] $What, [string[]] $Arguments, [string] $Expect) 
     Write-Host "PASS $What"
 }
 
-Assert-Shofli 'dnx installs and runs the tool' @('--version') "Shofli $Version"
+Assert-Shofli "dnx installs and runs $Package" @('--version') "Shofli $Version"
+if ($Package -eq 'tldw') {
+    # dnx can run a package even if its installed command is still named shofli.
+    $bin = [IO.Directory]::CreateTempSubdirectory('tldw-test-').FullName
+    try {
+        dotnet tool install "tldw@$Version" --tool-path $bin --source $Source
+        if ($LASTEXITCODE -ne 0) { throw 'FAIL installing tldw' }
+        $actual = & (Join-Path $bin 'tldw') --version
+        if ($LASTEXITCODE -ne 0 -or $actual -ne "Shofli $Version") { throw 'FAIL running the installed tldw command' }
+        Write-Host 'PASS tldw runs Shofli under its own command name'
+    } finally {
+        Remove-Item -LiteralPath $bin -Recurse -Force
+    }
+}
 Assert-Shofli 'the verdict screen renders' @('--snapshot', 'results', '--width', '120', '--height', '40', '--color', 'none') 'KEY MOMENTS'
 Assert-Shofli 'a scripted watch runs end to end' @('--demo', '--plain') '## Key moments'
 

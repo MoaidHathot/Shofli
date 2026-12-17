@@ -21,6 +21,11 @@ store or rotate.
    `Shofli`, plus `Shofli.win-x64`, `Shofli.win-arm64`, `Shofli.linux-x64`, `Shofli.linux-arm64`,
    `Shofli.osx-x64` and `Shofli.osx-arm64`.
 
+3. Add a second **GitHub Actions** policy for the official `tldw` alias. Use the same NuGet
+   owner and profile (`NUGET_USER`), repository owner `MoaidHathot`, repository `Shofli`,
+   workflow file **`publish-tldw.yml`**, environment **`nuget.org`**, and glob **`tldw*`**.
+   Allow both new packages and new versions: the alias has its own pointer and six RID packages.
+
 ### On GitHub
 
 1. Under **Settings > Secrets and variables > Actions > Variables**, add a repository variable named
@@ -66,6 +71,32 @@ store or rotate.
    and, last, the tool package, so `dnx Shofli` never finds a platform package missing. Pushes use
    `--skip-duplicate`, so re-running a failed publish is safe.
 6. **release:** creates the GitHub release from the changelog section, with install instructions.
+
+## Publishing TL;DW
+
+After **Release** succeeds, [Publish tldw](../.github/workflows/publish-tldw.yml) runs from
+`main` and checks the source repository, workflow, event, tag and commit. It downloads that run's
+unsigned `packages` artifact. `tools/pack-tldw.ps1` updates the package metadata, RID references
+and command names, keeping the same version, entry points and binaries. The installed command
+comes from the RID package, so just renaming the pointer would still install `shofli`.
+
+The workflow tests `dnx tldw` and an installed `tldw` on Windows, Linux and macOS, then publishes
+the platform packages before the pointer using the second policy. No extra tag is needed. If the
+environment restricts deployments, allow `main` for this workflow in addition to the release tags.
+
+To backfill an existing release, dispatch the workflow on `main` with the **run ID** of the
+successful **Release** workflow while its artifact is available. For example, for `v0.4.1`:
+
+```sh
+gh workflow run publish-tldw.yml --ref main -f release_run_id=50052158352
+```
+
+Local check after `./tools/pack.ps1` (use the same version it printed):
+
+```powershell
+./tools/pack-tldw.ps1 -Version <version>
+./tools/smoke-test.ps1 -Version <version> -Package tldw -Source artifacts/tldw
+```
 
 ## Troubleshooting
 

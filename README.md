@@ -10,6 +10,9 @@ frames on a timeline.
 
 *Shofli* is Arabic for "watch it for me".
 
+**TL;DW** means **Too Long; Didn't Watch**. `tldw` is the official short command for
+Shofli. Both packages run the same app and share watch history, settings and reports.
+
 ![The verdict: a TL;DW, the answer, and the key moments on a timeline](https://raw.githubusercontent.com/MoaidHathot/Shofli/main/docs/images/results.png)
 
 ## Try it
@@ -21,11 +24,12 @@ First time? Run through [Setup](#setup) once.
 dnx Shofli
 ```
 
-That opens the card: paste a link, ask a question (or don't), and press **GO WATCH IT**. To skip
-the card, pass the link and the question:
+`dnx Shofli` and `dnx tldw` both open the card: paste a link, ask a question (or don't),
+and press **GO WATCH IT**. To skip the card, pass the link and the question to either name:
 
 ```
 dnx Shofli -- https://www.youtube.com/watch?v=jNQXAC9IVRw "what animal is in it?"
+dnx tldw -- https://youtu.be/jNQXAC9IVRw "what animal is in it?"
 ```
 
 If you'll use it often, install it:
@@ -34,6 +38,9 @@ If you'll use it often, install it:
 dotnet tool install --global Shofli
 shofli https://youtu.be/jNQXAC9IVRw
 ```
+
+Prefer the short name? `dotnet tool install --global tldw` gives you the `tldw` command.
+The two commands can be installed side by side. Both report `Shofli` in `--version`.
 
 Two more commands are worth knowing:
 
