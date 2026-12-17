@@ -54,7 +54,7 @@ internal sealed partial record ReplayFailure(string Message, string? Details, bo
         return Clean(result);
     }
 
-    private static string? FirstSentence(string raw) =>
+    internal static string? FirstSentence(string raw) =>
         Clean(SentenceBreak().Split(raw.Trim()).FirstOrDefault()?.Split('\n')[0]);
 
     // yt-dlp's curly apostrophes often arrive mis-decoded through the process pipe.

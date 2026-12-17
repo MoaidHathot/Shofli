@@ -89,7 +89,8 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 | `-m`, `--model <id or name>` | The Copilot model: `gpt-6.3-astra` by default. |
 | `-r`, `--reasoning <effort>` | `none`, `low`, `medium`, `high`, `xhigh` or `max`: `xhigh` by default. |
 | `--moments <5-10>` | How many key moments to pick (8 by default). |
-| `--stt` | Transcribe locally when a video has no captions (slow; downloads a Whisper model). |
+| `--captions <langs>` | Override Replay's caption preferences, e.g. `fr,auto` for French first, then automatic selection. |
+| `--stt` | Transcribe locally if captions can't be retrieved (slow; downloads a Whisper model). |
 | `--cookies-from-browser <browser>` | Watch as you: use your browser's sign-in (see the [FAQ](#faq)). |
 | `--cookies <file>` | The same, from an exported cookies file. |
 | `--fresh` | Analyze again instead of reusing an earlier run of the same video. |
@@ -106,7 +107,7 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 | Environment variable | What it does |
 |---|---|
 | `SHOFLI_MODEL`, `SHOFLI_REASONING` | The default model and reasoning effort. |
-| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.4` by default). |
+| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.5` by default). |
 | `SHOFLI_COPILOT_HOME` | Copilot's home folder (otherwise `COPILOT_HOME`, then `~/.copilot`). |
 
 ## Keys
@@ -122,7 +123,7 @@ too: click the fields, the button, the model and reasoning chips, and the moment
 
 ## How it works
 
-1. **Eyes.** Shofli runs `dotnet dnx Zakira.Replay@0.17.4 -- analyze`, a pinned version, launched
+1. **Eyes.** Shofli runs `dotnet dnx Zakira.Replay@0.17.5 -- analyze`, a pinned version, launched
    without a shell. Zakira.Replay uses yt-dlp and ffmpeg to collect the metadata, the captions and
    24 frames, and lays the frames out on a labeled contact sheet. Its progress drives the pipeline
    on screen. When YouTube answers with its bot check, Shofli knocks again (see the [FAQ](#faq)).
@@ -162,9 +163,15 @@ Yes, with the cookies of an account that can watch them: `--cookies-from-browser
 as above.
 
 **It says there's no transcript.**
-The video has no captions, so Shofli judges it by its frames and metadata. `--stt` transcribes the
-audio locally instead. The first time, that downloads a Whisper model (several hundred MB), and
-transcribing takes a while.
+Replay looks for manual subtitles in the video's language, then original automatic captions.
+On dubbed YouTube videos, `en` can be a translation, so Replay prefers `en-orig` for English
+speech. If a track fails, Replay tries the next choice. You can request a specific track with
+`--captions en-orig`.
+
+If Shofli has to use just the frames and metadata, the Captions row shows `!` and a reason.
+`HTTP 429` means the source rate-limited caption downloads. Retry later or use `--stt` to
+transcribe the audio locally. The first time, that downloads a Whisper model, and transcribing
+takes a while.
 
 **yt-dlp fails with "Unable to extract", "nsig" or HTTP 403.**
 YouTube changed something, and yt-dlp needs an update:

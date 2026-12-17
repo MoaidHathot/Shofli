@@ -180,7 +180,7 @@ internal sealed class DemoPipeline(WatchRequest request) : IWatchPipeline
                 foreach (var item in items) events.TryWrite(item);
             }
             await Step(0.2, new StageEvent(StageId.Summon, StageStatus.Active, "waking up Zakira.Replay"),
-                new LogEvent("dotnet dnx Zakira.Replay@0.17.4 --yes -- analyze (demo) --output-format json --verbose --sheet"));
+                new LogEvent($"dotnet dnx {request.Replay.Package} --yes -- analyze (demo) --output-format json --verbose --sheet"));
             await Step(0.9, new LogEvent("Run directory: (demo)"), new StageEvent(StageId.Summon, StageStatus.Done),
                 new StageEvent(StageId.Probe, StageStatus.Active, "asking yt-dlp what this is"),
                 new VideoInfoEvent(DemoData.Video with { Views = null, Likes = null, Description = null }));

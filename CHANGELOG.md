@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1]
+
+- Shofli uses Zakira.Replay 0.17.5 to prefer original captions over translations, including on dubbed YouTube videos. Replay tries the next track if a download fails and stops at the first usable transcript.
+- If no transcript is available, the Captions row now shows a warning with the reason (including HTTP 429). One activity message explains the fallback to frames and metadata.
+- Use `--captions fr,auto` to try French before automatic selection, or `--stt` for speech-to-text when captions cannot be retrieved.
+
 ## [0.1.0]
 
 The first release.

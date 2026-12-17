@@ -10,7 +10,15 @@ internal sealed record FrameRecord(string Id, string Path, double Seconds);
 
 internal sealed record TimedNote(double Seconds, string Text);
 
-internal sealed record ReplayRun(string RunId, string Directory, string Status, IReadOnlyList<string> Warnings,
+internal sealed record ReplayWarning(string Code, string Message)
+{
+    public bool IsMissingTranscript => Code is "CAPTIONS_RATE_LIMITED" or "CAPTIONS_DOWNLOAD_FAILED"
+        or "TRANSCRIPT_NOT_FOUND_NO_STT" or "TRANSCRIPT_NOT_FOUND";
+
+    public override string ToString() => $"{Code}: {Message}";
+}
+
+internal sealed record ReplayRun(string RunId, string Directory, string Status, IReadOnlyList<ReplayWarning> Warnings,
     string? FailureMessage, string? FailureHint, IReadOnlyList<string> SheetPaths, string? TranscriptPath,
     string? Title, double? DurationSeconds, bool Reused = false);
 
@@ -28,11 +36,11 @@ internal static partial class ReplayArtifacts
         var runId = String(root, "runId");
         if (directory is null || runId is null)
             return null;
-        var warnings = new List<string>();
+        var warnings = new List<ReplayWarning>();
         if (root.TryGetProperty("warnings", out var list) && list.ValueKind == JsonValueKind.Array)
             foreach (var warning in list.EnumerateArray())
                 if (String(warning, "severity") is not "info" && String(warning, "message") is { } message)
-                    warnings.Add($"{String(warning, "code")}: {message}");
+                    warnings.Add(new ReplayWarning(String(warning, "code") ?? "", message));
         string? failure = null, hint = null;
         if (root.TryGetProperty("failure", out var failed) && failed.ValueKind == JsonValueKind.Object)
         {

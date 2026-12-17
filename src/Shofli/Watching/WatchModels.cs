@@ -47,7 +47,7 @@ internal sealed record VideoInfo
 
 internal enum StageId { Summon, Probe, Captions, Media, Audio, Transcribe, Frames, Evidence, Think, Snap, Verdict }
 
-internal enum StageStatus { Pending, Active, Done, Skipped, Failed }
+internal enum StageStatus { Pending, Active, Done, Skipped, Warning, Failed }
 
 internal abstract record WatchEvent;
 internal sealed record StageEvent(StageId Stage, StageStatus Status, string? Detail = null, double? Progress = null) : WatchEvent;

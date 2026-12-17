@@ -6,7 +6,7 @@ namespace Shofli.Watching;
 
 internal sealed record ReplayOptions
 {
-    public string Package { get; init; } = "Zakira.Replay@0.17.4";
+    public string Package { get; init; } = AppOptions.DefaultReplay;
     public int Frames { get; init; } = 24;
     public bool Fresh { get; init; }
     public bool SpeechToText { get; init; }

@@ -74,7 +74,7 @@ public sealed class AnalystJsonTests
 
 public sealed class ReplayArtifactsTests
 {
-    // The shape Zakira.Replay 0.17.4 prints for `analyze --output-format json --sheet`.
+    // The shape Zakira.Replay prints for `analyze --output-format json --sheet`.
     private const string RunJson = """
         {
           "runId": "jnqxac9ivrw-4b0f48e4", "status": "completed", "reused": true,
@@ -99,7 +99,7 @@ public sealed class ReplayArtifactsTests
         Assert.Equal("jnqxac9ivrw-4b0f48e4", run.RunId);
         Assert.True(run.Reused);
         Assert.Equal(19, run.DurationSeconds);
-        Assert.Equal(["CAPTIONS_PARTIAL: Some captions missing."], run.Warnings);
+        Assert.Equal(new ReplayWarning("CAPTIONS_PARTIAL", "Some captions missing."), Assert.Single(run.Warnings));
         Assert.Single(run.SheetPaths);
     }
 
@@ -200,6 +200,21 @@ public sealed class ReplayArtifactsTests
         Assert.Contains("--stt", arguments);
         Assert.Equal("30", arguments[arguments.ToList().IndexOf("--frames") + 1]);
         Assert.Equal("edge", arguments[arguments.ToList().IndexOf("--cookies-from-browser") + 1]);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("fr-orig,auto")]
+    public void YouTubeLeavesLanguageSelectionToReplayUnlessOverridden(string? requested)
+    {
+        Assert.True(VideoSource.TryParse("https://www.youtube.com/watch?v=wGzd_8Dv1ZA", out var source, out _));
+        var runner = new ReplayRunner(new ReplayOptions { CaptionLanguages = requested });
+        var arguments = runner.AnalyzeArguments(source, "shofli-test");
+        if (requested is null)
+            Assert.DoesNotContain("--caption-languages", arguments);
+        else
+            Assert.Equal(requested, arguments[arguments.ToList().IndexOf("--caption-languages") + 1]);
+        Assert.DoesNotContain("--stt", arguments);
     }
 }
 

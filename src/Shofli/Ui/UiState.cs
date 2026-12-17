@@ -61,7 +61,7 @@ internal sealed class WatchView
             {
                 total += weights[i];
                 var stage = Stages[i];
-                if (stage.Status is StageStatus.Done or StageStatus.Skipped) done += weights[i];
+                if (stage.Status is StageStatus.Done or StageStatus.Skipped or StageStatus.Warning) done += weights[i];
                 else if (stage.Status == StageStatus.Active) done += weights[i] * (stage.Progress ?? 0.35);
             }
             return Math.Clamp(done / total, 0, 1);

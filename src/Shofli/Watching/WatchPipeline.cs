@@ -149,8 +149,8 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
             Emit(new StageEvent(current, StageStatus.Active, "YouTube wants proof I'm human; trying again"));
             await Task.Delay(RetryPause * attempt, analysis.Token);
         }
-        foreach (var warning in run.Warnings)
-            Emit(new NoticeEvent(warning));
+        foreach (var warning in run.Warnings.Where(w => !w.IsMissingTranscript))
+            Emit(new NoticeEvent(warning.ToString()));
         await watchers.CancelAsync();
         if (folderWatch is not null)
             await Swallow(folderWatch);
@@ -173,7 +173,7 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
             Emit(new ThumbnailEvent(still));
         }
         if (evidence.Transcript.Count == 0)
-            Emit(new NoticeEvent("No transcript this time - I'll judge it by the pictures. (--stt transcribes locally.)"));
+            MissingTranscript(run.Warnings.FirstOrDefault(w => w.IsMissingTranscript));
 
         // The model: pick moments, snap exact frames, then write the verdict.
         var warnings = await warmup;
@@ -229,10 +229,25 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
             Model = analyst.Model,
             ReasoningEffort = analyst.ReasoningEffort,
             Elapsed = clock.Elapsed,
-            Warnings = run.Warnings
+            Warnings = [.. run.Warnings.Select(w => w.ToString())]
         };
         watchResult = watchResult with { ReportPath = await ReportWriter.SaveAsync(watchResult, request.OutputPath, cancellationToken) };
         Emit(new CompletedEvent(watchResult));
+    }
+
+    // A completed caption search doesn't mean Replay found any speech. Show one explanation
+    // in the activity log, and leave the short reason visible after the log scrolls away.
+    private void MissingTranscript(ReplayWarning? warning)
+    {
+        var (label, reason) = warning?.Code switch
+        {
+            "CAPTIONS_RATE_LIMITED" => ("HTTP 429", "Captions rate-limited (HTTP 429)."),
+            "CAPTIONS_DOWNLOAD_FAILED" => ("failed", ReplayFailure.FirstSentence(warning.Message) ?? "Caption download failed."),
+            _ => ("none", "No usable transcript.")
+        };
+        var hint = request.Replay.SpeechToText ? "" : " Try --stt.";
+        Emit(new StageEvent(StageId.Captions, StageStatus.Warning, label));
+        Emit(new NoticeEvent($"{reason}{hint} I'll use the frames and metadata."));
     }
 
     private async Task<IReadOnlyList<string>> WarmUpAnalystAsync(CancellationToken cancellationToken)

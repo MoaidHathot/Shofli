@@ -56,7 +56,7 @@ public sealed class OptionsTests
     public void AnOptionNeedsItsValue() => Assert.Throws<ArgumentException>(() => Parse("--model"));
 
     [Fact]
-    public void ReplayPackageIsPinnedByDefault() => Assert.Equal("Zakira.Replay@0.17.4", Parse().Replay);
+    public void ReplayPackageIsPinnedByDefault() => Assert.Equal("Zakira.Replay@0.17.5", Parse().Replay);
 }
 
 public sealed class VideoSourceTests

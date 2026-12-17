@@ -127,6 +127,7 @@ internal static class WatchScene
             {
                 StageStatus.Done => (c.Ascii ? '+' : '✓', theme.Success),
                 StageStatus.Active => (Widgets.Spin(time, c.Ascii), theme.Primary),
+                StageStatus.Warning => ('!', theme.Warning),
                 StageStatus.Failed => (c.Ascii ? 'x' : '✗', theme.Danger),
                 StageStatus.Skipped => (c.Ascii ? '-' : '–', theme.Muted.Scale(0.7)),
                 _ => (c.Ascii ? 'o' : '○', theme.Muted.Scale(0.8))
@@ -141,9 +142,10 @@ internal static class WatchScene
                 StageStatus.Done or StageStatus.Failed => Time.Elapsed(TimeSpan.FromSeconds(Math.Max(0, stage.EndedAt - stage.StartedAt))),
                 StageStatus.Active => Time.Elapsed(TimeSpan.FromSeconds(Math.Max(0, time - stage.StartedAt))),
                 StageStatus.Skipped => "skip",
+                StageStatus.Warning => stage.Detail ?? "",
                 _ => ""
             };
-            c.Text(area.Right - right.Length, y, right, stage.Status == StageStatus.Active ? theme.Primary : theme.Muted);
+            c.Text(area.Right - right.Length, y, right, stage.Status is StageStatus.Active or StageStatus.Warning ? color : theme.Muted);
             if (stage.Status == StageStatus.Active && stage.Detail is { } detail && y + 1 < area.Bottom && i == rows - 1)
                 c.Text(area.X + 2, y + 1, detail, theme.Muted, CellStyle.Italic, maxWidth: area.Width - 2);
         }

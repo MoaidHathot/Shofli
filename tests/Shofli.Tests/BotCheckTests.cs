@@ -7,7 +7,7 @@ namespace Shofli.Tests;
 
 public sealed class BotCheckTests
 {
-    // The shape Zakira.Replay 0.17.4 returns when YouTube answers with its bot check.
+    // The shape Zakira.Replay returns when YouTube answers with its bot check.
     private const string BotCheckRun = """
         {"runId":"r","status":"failed","artifactDirectory":"C:\\runs\\r","failure":{"stage":"probe",
          "message":"yt-dlp could not resolve metadata for 'https://www.youtube.com/shorts/0VAKfyHn2H0'. Original yt-dlp error: Process failed with exit code 1: C:\\Users\\someone\\AppData\\Local\\Zakira.Replay\\portable\\yt-dlp\\yt-dlp.exe ERROR: [youtube] 0VAKfyHn2H0: Sign in to confirm you’re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass cookies.",
@@ -115,6 +115,28 @@ public sealed class BotCheckTests
         var events = await WatchAsync(replay);
         Assert.Equal(1, replay.Analyses);
         Assert.Equal("Media download declined.", Assert.Single(events.OfType<FailedEvent>()).Message);
+    }
+
+    [Theory]
+    [InlineData("CAPTIONS_RATE_LIMITED", "The source rate-limited caption downloads (HTTP 429).", "HTTP 429", "HTTP 429")]
+    [InlineData("CAPTIONS_DOWNLOAD_FAILED", "The source refused the request (HTTP 403).", "failed", "HTTP 403")]
+    [InlineData("TRANSCRIPT_NOT_FOUND_NO_STT", "No captions/subtitles were extracted.", "none", "No usable transcript")]
+    public async Task MissingCaptionsProduceOneNoticeAndAFramesBasedVerdict(string code, string message, string label, string reason)
+    {
+        var replay = new FakeReplay($$"""
+            {"runId":"r","status":"completed","artifactDirectory":"C:\\no-such-run\\r",
+             "warnings":[{"code":"{{code}}","message":"{{message}} Use --stt to request audio transcription fallback.","severity":"warning"}]}
+            """);
+        var events = await WatchAsync(replay);
+        Assert.Equal(1, replay.Analyses);
+        var notice = Assert.Single(events.OfType<NoticeEvent>());
+        Assert.Contains(reason, notice.Text);
+        Assert.Contains("--stt", notice.Text);
+        var captions = events.OfType<StageEvent>().Last(e => e.Stage == StageId.Captions);
+        Assert.Equal(StageStatus.Warning, captions.Status);
+        Assert.Equal(label, captions.Detail);
+        var completed = Assert.Single(events.OfType<CompletedEvent>());
+        Assert.StartsWith(code + ": ", Assert.Single(completed.Result.Warnings));
     }
 
     private static async Task<List<WatchEvent>> WatchAsync(FakeReplay replay)

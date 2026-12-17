@@ -7,7 +7,7 @@ internal sealed record AppOptions
 {
     public const string DefaultModel = "gpt-6.3-astra";
     public const string DefaultEffort = "xhigh";
-    public const string DefaultReplay = "Zakira.Replay@0.17.4";
+    public const string DefaultReplay = "Zakira.Replay@0.17.5";
 
     public string? Url { get; init; }
     public string? Question { get; init; }
@@ -135,7 +135,7 @@ internal sealed record AppOptions
 
     private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    public const string Usage = """
+    public const string Usage = $"""
         Shofli - I watch videos so you don't have to.
 
         Usage:
@@ -154,12 +154,12 @@ internal sealed record AppOptions
 
         Eyes (Zakira.Replay):
               --frames <n>                 baseline frames to extract (default: 24)
-              --stt                        transcribe locally when there are no captions (slow, downloads Whisper)
-              --captions <langs>           caption languages, e.g. en,en-orig
+              --stt                        transcribe locally if captions can't be retrieved (slow, downloads Whisper)
+              --captions <langs>           caption preferences, e.g. fr,auto (default: Replay's settings)
               --cookies-from-browser <b>   for age-gated or members-only videos (edge, chrome, firefox)
               --cookies <file>             Netscape cookies file
               --fresh                      ignore Zakira.Replay's cache
-              --replay <package>           Zakira.Replay package (default: Zakira.Replay@0.17.4; env SHOFLI_REPLAY)
+              --replay <package>           Zakira.Replay package (default: {DefaultReplay}; env SHOFLI_REPLAY)
 
         Output:
           -o, --output <path>              also save the report here (.md or .json)
