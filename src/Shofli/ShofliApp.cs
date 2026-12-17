@@ -8,7 +8,7 @@ using Shofli.Watching;
 
 namespace Shofli;
 
-internal static class ShofliApp
+internal static partial class ShofliApp
 {
     public static string Version { get; } = typeof(ShofliApp).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
@@ -63,6 +63,11 @@ internal static class ShofliApp
         {
             return 130;
         }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Console.Error.WriteLine(DisplayText.Sanitize(ex.Message));
+            return 1;
+        }
         finally
         {
             Console.CancelKeyPress -= onCancel;
@@ -83,7 +88,7 @@ internal static class ShofliApp
             Theme = Math.Max(0, Theme.IndexOf(options.Theme)),
             AutoStart = options.Url is not null,
             Display = options.Display,
-            Request = (source, question) => Request(options, source, question)
+            Parameters = options
         }, service);
         int exit;
         if (!TerminalSession.TryOpen(true, !options.NoMouse, out var session))
@@ -106,6 +111,8 @@ internal static class ShofliApp
 
     private static async Task<int> RunPlainAsync(AppOptions options, IWatchService service, CancellationToken cancellationToken)
     {
+        if (options.Job is Job.History or Job.Search or Job.Resume)
+            return await LibraryCommandAsync(options, service, cancellationToken);
         if (options.Url is null && !options.Demo)
         {
             Console.Error.WriteLine("Give me a video to watch: shofli <url> [question]   (or run me in a terminal for the interactive card)");
@@ -122,7 +129,7 @@ internal static class ShofliApp
         try
         {
             var events = Channel.CreateUnbounded<WatchEvent>();
-            var pipeline = service.Create(Request(options, source, options.Question), options.Model, options.Effort);
+            var pipeline = Pipeline(service, Request(options, source, options.Question), options.Model, options.Effort);
             var run = Task.Run(() => pipeline.RunAsync(events.Writer, cancellationToken), cancellationToken);
             WatchResult? result = null;
             string? failure = null;
@@ -143,6 +150,12 @@ internal static class ShofliApp
                     case NoticeEvent notice:
                         Console.Error.WriteLine($"{stamp} note       {DisplayText.Sanitize(notice.Text)}");
                         break;
+                    case QueueEvent queue:
+                        Console.Error.WriteLine($"{stamp} queue      {queue.Label} · {queue.Index}/{queue.Total}");
+                        break;
+                    case CoverageEvent coverage:
+                        Console.Error.WriteLine($"{stamp} evidence   {coverage.Stats.Line}");
+                        break;
                     case AgentEvent agent when !agent.Thinking:
                         Console.Error.WriteLine($"{stamp} model      {DisplayText.Sanitize(agent.Text)}");
                         break;
@@ -162,10 +175,7 @@ internal static class ShofliApp
                     Console.Error.WriteLine($"  - {tip}");
                 return 1;
             }
-            Console.WriteLine(options.Json ? ReportWriter.Json(result) : ReportWriter.Markdown(result));
-            if (result.ReportPath is { } path)
-                Console.Error.WriteLine($"report saved to {path}");
-            return 0;
+            return await PrintPlainResultAsync(result, options, service, cancellationToken);
         }
         finally
         {
@@ -187,12 +197,12 @@ internal static class ShofliApp
         var screen = scene switch
         {
             "watching" => Screen.Watching,
-            "results" => Screen.Results,
+            "results" or "ask" or "evidence" or "frames" or "transcript" or "revisit" => Screen.Results,
             "failed" => Screen.Failed,
             _ => Screen.Intake
         };
         var colors = options.Color switch { "256" => ColorMode.Ansi256, "16" => ColorMode.Ansi16, "none" => ColorMode.None, _ => ColorMode.TrueColor };
-        var ui = new ShofliUi(new UiOptions(Version) { Theme = Math.Max(0, Theme.IndexOf(options.Theme)), Model = options.Model, Effort = options.Effort },
+        var ui = new ShofliUi(new UiOptions(Version) { Parameters = options, Theme = Math.Max(0, Theme.IndexOf(options.Theme)), Model = options.Model, Effort = options.Effort },
             new DemoWatchService());
         var output = ui.Snapshot(screen, options.Width ?? 120, options.Height ?? 40, options.Time ?? 8, colors, options.Ascii);
         var original = Console.OutputEncoding;
@@ -202,13 +212,16 @@ internal static class ShofliApp
         return 0;
     }
 
-    private static WatchRequest Request(AppOptions options, VideoSource source, string? question) => new(source, question)
+    internal static WatchRequest Request(AppOptions options, VideoSource source, string? question) => new(source, question)
     {
+        Job = options.Job,
+        Other = options.Other,
         Moments = options.Moments,
         OutputPath = options.Output,
         Replay = new ReplayOptions
         {
             Package = options.Replay,
+            Settings = options.Settings,
             Frames = options.Frames,
             Fresh = options.Fresh,
             SpeechToText = options.SpeechToText,
@@ -252,8 +265,10 @@ internal static class ShofliApp
                 Console.WriteLine();
                 Console.WriteLine(Paint("Key moments", theme.Secondary, true));
                 foreach (var moment in result.Moments)
-                    Console.WriteLine($"  {Paint(Time.Stamp(moment.Seconds).PadLeft(7), theme.Accent, true)}  {DisplayText.Sanitize(moment.Title)}  {Paint(result.Source.DeepLink(moment.Seconds, video.WebpageUrl), theme.Muted)}");
+                    Console.WriteLine($"  {Paint(Time.Stamp(moment.Seconds).PadLeft(7), theme.Accent, true)}  {DisplayText.Sanitize(moment.Title)}  {Paint(result.Link(moment), theme.Muted)}");
             }
+            if (result.Stats is { } stats) Console.WriteLine(Paint(stats.Line, theme.Muted));
+            if (result.HistoryId is { } id) Console.WriteLine($"Resume: shofli resume {id}");
             if (result.ReportPath is { } path)
             {
                 Console.WriteLine();
@@ -272,6 +287,7 @@ internal static class ShofliApp
 internal sealed class RealWatchService(CopilotHost host, WebMetadata web) : IWatchService
 {
     public bool IsDemo => false;
+    public IAnalyst Analyst(string model, string effort) => new CopilotAnalyst(host, model, effort);
 
     public IWatchPipeline Create(WatchRequest request, string model, string effort)
     {

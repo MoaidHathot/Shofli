@@ -31,8 +31,13 @@ internal static class ReportWriter
             if (Directory.Exists(target))
                 target = Path.Combine(target, "shofli-report.md");
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            var json = target.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
-            await File.WriteAllTextAsync(target, json ? Json(result) : markdown, cancellationToken);
+            var text = Path.GetExtension(target).ToLowerInvariant() switch
+            {
+                ".json" => Json(result),
+                ".html" or ".htm" => await HtmlReport.RenderAsync(result, cancellationToken),
+                _ => markdown
+            };
+            await File.WriteAllTextAsync(target, text, cancellationToken);
             primary = target;
         }
         return primary;
@@ -52,6 +57,10 @@ internal static class ReportWriter
         if (video.Views is not null) facts.Add($"{Time.Count(video.Views)} views");
         facts.Add($"watched by Shofli with {result.Model} ({result.ReasoningEffort}) in {Time.Elapsed(result.Elapsed)}");
         builder.AppendLine(string.Join(" · ", facts)).AppendLine();
+        if (result.Stats is { } stats)
+            builder.AppendLine($"**Evidence:** {stats.Line} · {stats.Transcript} · {stats.Coverage:P0} caption coverage").AppendLine();
+        foreach (var source in result.Sources)
+            builder.AppendLine($"- [{source.Video.Title ?? source.Source.DisplayName}]({source.Source.Original}) — {source.TlDr}");
         if (result.Question is { } question)
         {
             builder.AppendLine("## You asked").AppendLine();
@@ -74,19 +83,26 @@ internal static class ReportWriter
             builder.AppendLine("## Key moments").AppendLine();
             foreach (var moment in result.Moments)
             {
-                builder.AppendLine($"### [{Time.Stamp(moment.Seconds)}]({result.Source.DeepLink(moment.Seconds, video.WebpageUrl)}) {moment.Title}").AppendLine();
+                builder.AppendLine($"### [{Time.Stamp(moment.Seconds)}]({result.Link(moment)}) {moment.Title}").AppendLine();
                 if (moment.FramePath is { } frame)
                     builder.AppendLine($"![{moment.Title}]({new Uri(frame).AbsoluteUri})").AppendLine();
                 if (!string.IsNullOrWhiteSpace(moment.Caption))
                     builder.AppendLine(moment.Caption).AppendLine();
             }
         }
+        foreach (var turn in result.Conversation)
+            builder.AppendLine($"## {turn.Question}").AppendLine().AppendLine(turn.Answer).AppendLine().AppendLine($"_{turn.Basis} · {turn.Confidence} confidence_").AppendLine();
         return builder.ToString();
     }
 
     public static string Json(WatchResult result) => JsonSerializer.Serialize(new
     {
         source = result.Source.Original,
+        historyId = result.HistoryId,
+        settings = result.Settings,
+        evidence = result.Stats,
+        conversation = result.Conversation,
+        sources = result.Sources.Select(s => new { source = s.Source.Original, s.Video.Title, s.TlDr, s.HistoryId, s.Stats }),
         title = result.Video.Title,
         channel = result.Video.Channel,
         durationSeconds = result.Video.DurationSeconds,
@@ -105,7 +121,8 @@ internal static class ReportWriter
             title = moment.Title,
             caption = moment.Caption,
             frame = moment.FramePath,
-            link = result.Source.DeepLink(moment.Seconds, result.Video.WebpageUrl)
+            moment.SourceIndex,
+            link = result.Link(moment)
         }),
         model = result.Model,
         reasoningEffort = result.ReasoningEffort,

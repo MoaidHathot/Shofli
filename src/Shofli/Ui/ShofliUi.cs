@@ -9,6 +9,7 @@ namespace Shofli.Ui;
 internal interface IWatchService
 {
     bool IsDemo { get; }
+    IAnalyst Analyst(string model, string effort) => throw new InvalidOperationException("The demo uses scripted answers.");
     IWatchPipeline Create(WatchRequest request, string model, string effort);
     Task<IReadOnlyList<ModelInfo>> ModelsAsync(CancellationToken cancellationToken);
 }
@@ -22,10 +23,10 @@ internal sealed record UiOptions(string Version)
     public int Theme { get; init; }
     public bool AutoStart { get; init; }
     public DisplayOptions Display { get; init; } = new();
-    public Func<VideoSource, string?, WatchRequest> Request { get; init; } = (source, question) => new WatchRequest(source, question);
+    public AppOptions Parameters { get; init; } = new();
 }
 
-internal sealed class ShofliUi
+internal sealed partial class ShofliUi
 {
     private readonly UiOptions options;
     private readonly IWatchService service;
@@ -56,6 +57,7 @@ internal sealed class ShofliUi
         this.options = options;
         this.service = service;
         state.ThemeIndex = options.Theme;
+        state.Options = options.Parameters;
         state.Model = options.Model;
         state.Effort = options.Effort;
         state.Url.Set(options.Url);
@@ -91,7 +93,23 @@ internal sealed class ShofliUi
         state.Paused = capabilities.ReducedMotion;
         state.Time = 2;
         models = LoadModelsAsync(cancellationToken);
-        if (options.AutoStart && VideoSource.TryParse(options.Url, out var source, out _))
+        startupQuestion = state.Options.FollowUp;
+        if (state.Options.Job is Job.History or Job.Search or Job.Resume)
+        {
+            var action = state.Options.Job;
+            var query = state.Options.Other;
+            state.Options = state.Options with { Job = Job.Watch, Other = null };
+            state.Url.Set(null);
+            state.Go(Screen.Intake);
+            if (action == Job.Resume)
+            {
+                panel = Panel.History;
+                startupQuestion ??= options.Question;
+                Resume(options.Url!, export: startupQuestion is null ? state.Options.Output : null);
+            }
+            else Open(Panel.History, query);
+        }
+        else if (options.AutoStart && VideoSource.TryParse(options.Url, out var source, out _))
             StartWatching(source, NullIfEmpty(options.Question), animate: false);
         else
             state.Go(Screen.Intake);
@@ -100,6 +118,13 @@ internal sealed class ShofliUi
         {
             var now = clock.Elapsed.TotalSeconds;
             state.Time = 2 + now;
+            while (updates.TryDequeue(out var update)) { update(); dirty = true; }
+            if (loading is { IsCompleted: true } loaded)
+            {
+                still = loaded.IsCompletedSuccessfully ? loaded.Result : null;
+                loading = null;
+                dirty = true;
+            }
             input.Pump(now);
             while (input.TryRead(out var received))
             {
@@ -118,10 +143,22 @@ internal sealed class ShofliUi
                     StartWatching(chosen, NullIfEmpty(state.Question.Text), animate: true);
                 dirty = true;
             }
+            if (display != state.Options.Display)
+            {
+                if (display.NoMouse != state.Options.NoMouse)
+                    Console.Write(state.Options.NoMouse ? TerminalSession.InputOff + TerminalSession.PasteOnly : TerminalSession.InputOn);
+                display = state.Options.Display;
+                pacer = new FramePacer(display.Fps);
+                imageQueries = !ascii && display.Image != "blocks";
+                reportRevision = -1;
+                writer = new AnsiWriter(TerminalCapabilities.Detect(display).Colors, capabilities.Hyperlinks, capabilities.SynchronizedUpdates);
+                if (imageQueries) { input.ExpectReports(now + 0.35); Console.Write(TerminalReports.Query); }
+                dirty = true;
+            }
             if (reports.Revision != reportRevision)
             {
                 reportRevision = reports.Revision;
-                native = reports.UseSixel(display, capabilities.Ascii);
+                native = reports.UseSixel(display, ascii);
                 writer.ImagePixels = reports.ImagePixels(display);
                 writer.SixelDisplayMode = reports.SixelDisplayMode;
                 dirty = true;
@@ -133,7 +170,7 @@ internal sealed class ShofliUi
                 {
                     input.ExpectReports(now + 0.35);
                     reports.ExpectSizeReply();
-                    native = reports.UseSixel(display, capabilities.Ascii);
+                    native = reports.UseSixel(display, ascii);
                     Console.Write(TerminalReports.SizeQuery);
                 }
                 previousSize = size;
@@ -142,7 +179,7 @@ internal sealed class ShofliUi
             state.ExpireNotice();
             if (state.Models.Count == 0 && models is { IsCompletedSuccessfully: true } && models.Result.Count > 0)
                 state.Models = [.. models.Result.Select(m => new ModelChoice(m.Id, m.Name, m.Efforts))];
-            var animating = state.MotionActive || transition is not null || confetti.Active(state.Time);
+            var animating = state.MotionActive || transition is not null || confetti.Active(state.Time) || Busy;
             if (dirty || (animating && pacer.IsDue(now)))
             {
                 var canvas = Render(size.Width, size.Height, native, snapshot: false);
@@ -160,6 +197,12 @@ internal sealed class ShofliUi
                 pacer.Presented(clock.Elapsed.TotalSeconds);
             }
             await Task.Delay(pacer.PollDelay(clock.Elapsed.TotalSeconds, animating), cancellationToken);
+        }
+        CancelWork();
+        if (pending is not null)
+        {
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (TimeoutException) { }
         }
         await StopWatchingAsync();
         return cancellationToken.IsCancellationRequested ? 130 : 0;
@@ -203,6 +246,7 @@ internal sealed class ShofliUi
             state.Watch = watch;
         }
         state.Go(screen);
+        SnapshotStudio(options.Parameters.Snapshot);
         var canvas = Render(width, height, native: false, snapshot: true);
         return new AnsiWriter(colors).Snapshot(canvas);
     }
@@ -224,8 +268,9 @@ internal sealed class ShofliUi
         var theme = state.Palette(snapshot);
         context.Theme = theme;
         context.Time = state.Time;
-        context.Snapshot = snapshot;
+        context.Snapshot = snapshot || state.Paused;
         var canvas = new Canvas(width, height) { Ascii = ascii };
+        if (state.Paused) transition = null;
         if (transition is { } t)
         {
             var progress = (state.Time - t.Start) / t.Duration;
@@ -250,13 +295,14 @@ internal sealed class ShofliUi
             }
             transition = null;
         }
-        context.NativeImages = native && !state.Help;
+        context.NativeImages = native && !state.Help && panel == Panel.Closed;
         RenderScreen(canvas, state.Screen);
-        if (state.Screen != Screen.Intake && state.Notice is { } notice)
+        if (state.Screen != Screen.Intake && panel == Panel.Closed && state.Notice is { } notice)
             Toast(canvas, theme, notice);
         lastCanvas = canvas;
         if (state.Help)
             Help(canvas, theme);
+        if (panel != Panel.Closed) StudioRender(canvas, theme, native);
         return canvas;
     }
 
@@ -286,6 +332,10 @@ internal sealed class ShofliUi
         c.Images.Clear();
         var lines = new List<(string Key, string Text)>
         {
+            ("F5 / F6", "control room / watching mode"),
+            ("F7 / F8", "library and search / all actions"),
+            ("A / V / F / D", "ask, transcript, frames, evidence"),
+            ("S / R", "export report / retry with current settings"),
             ("Tab / Shift+Tab", "move between the link, the question, GO and the chips"),
             ("Enter", "go watch it (or open the selected moment)"),
             ("Ctrl+V / paste", "paste a link; newlines become spaces"),
@@ -322,6 +372,7 @@ internal sealed class ShofliUi
             state.Quit = true;
             return;
         }
+        if (panel != Panel.Closed) { StudioInput(input); return; }
         if (state.Help)
         {
             if (input is KeyInput or MouseInput { Kind: MouseKind.Press })
@@ -337,6 +388,14 @@ internal sealed class ShofliUi
                 Paste(paste.Text);
                 break;
             case KeyInput key:
+                if (state.Screen != Screen.Watching && startAt < 0)
+                {
+                    if (key.Key == ConsoleKey.F5) { Open(Panel.Settings); return; }
+                    if (key.Key == ConsoleKey.F6) { ChangeMode(1); state.Say($"{state.Options.Settings.Mode} · next watch"); return; }
+                    if (key.Key == ConsoleKey.F7) { Open(Panel.History); return; }
+                    if (key.Key == ConsoleKey.F8) { Open(Panel.Actions); return; }
+                }
+                if (state.Screen == Screen.Watching && key.Key == ConsoleKey.D) { Open(Panel.Evidence); return; }
                 // F1 works everywhere; '?' is also text, so on the card it only helps outside the fields.
                 if (key.Key == ConsoleKey.F1 || (key.Char == '?' && !(state.Screen == Screen.Intake && state.Focus <= 1)))
                 {
@@ -356,7 +415,7 @@ internal sealed class ShofliUi
 
     private void HandleMouse(MouseInput mouse)
     {
-        if (!context.Mouse || lastCanvas is null)
+        if (state.Options.NoMouse || lastCanvas is null)
             return;
         var id = lastCanvas.HitTest(mouse.X, mouse.Y, out var index);
         if (mouse.Kind == MouseKind.Move)
@@ -381,6 +440,13 @@ internal sealed class ShofliUi
             return;
         switch (state.Screen, id)
         {
+            case (Screen.Intake, "settings"): Open(Panel.Settings); break;
+            case (Screen.Intake, "library"): Open(Panel.History); break;
+            case (Screen.Intake, "mode"):
+                state.Options = state.Options with { Settings = state.Options.Settings with { Mode = (WatchMode)index } }; break;
+            case (Screen.Results, "actions"): Open(Panel.Actions); break;
+            case (Screen.Results, "ask"): Open(Panel.Ask); break;
+            case (Screen.Results or Screen.Watching, "evidence"): Open(Panel.Evidence); break;
             case (Screen.Intake, "url"):
                 state.Focus = 0;
                 state.Url.MoveTo(index + Math.Max(0, mouse.X - ColumnOfField(id)));
@@ -489,6 +555,7 @@ internal sealed class ShofliUi
     {
         if (startAt > 0)
             return;
+        if (!ValidSettings()) return;
         if (!VideoSource.TryParse(state.Url.Text, out _, out var error))
         {
             state.IntakeError = error;
@@ -550,11 +617,19 @@ internal sealed class ShofliUi
         var result = state.Watch!.Result!;
         switch (key.Key)
         {
-            case ConsoleKey.LeftArrow or ConsoleKey.H or ConsoleKey.A:
+            case ConsoleKey.A: Open(Panel.Ask); break;
+            case ConsoleKey.V: Open(Panel.Transcript); break;
+            case ConsoleKey.H: Open(Panel.History); break;
+            case ConsoleKey.F: Open(Panel.Frames); break;
+            case ConsoleKey.D: Open(Panel.Evidence); break;
+            case ConsoleKey.S: Open(Panel.Export); break;
+            case ConsoleKey.R: Retry(); break;
+            case ConsoleKey.None when key.Char == '/': Open(Panel.Transcript); break;
+            case ConsoleKey.LeftArrow:
                 state.MomentsFocused = true;
                 SelectMoment(state.SelectedMoment - 1);
                 break;
-            case ConsoleKey.RightArrow or ConsoleKey.L or ConsoleKey.D:
+            case ConsoleKey.RightArrow or ConsoleKey.L:
                 state.MomentsFocused = true;
                 SelectMoment(state.SelectedMoment + 1);
                 break;
@@ -611,8 +686,8 @@ internal sealed class ShofliUi
     {
         switch (key.Key)
         {
-            case ConsoleKey.R when state.Watch is { } watch:
-                StartWatching(watch.Source, watch.Question, animate: false);
+            case ConsoleKey.R when state.Watch is not null:
+                Retry();
                 break;
             case ConsoleKey.N:
                 Restart(clear: true);
@@ -662,13 +737,14 @@ internal sealed class ShofliUi
             return;
         }
         var moment = result.Moments[Math.Clamp(state.SelectedMoment, 0, result.Moments.Count - 1)];
-        state.Say(Desktop.Open(result.Source.DeepLink(moment.Seconds, result.Video.WebpageUrl)));
+        state.Say(Desktop.Open(result.Link(moment)));
     }
 
     private void StartWatching(VideoSource source, string? question, bool animate)
     {
         _ = StopWatchingAsync();
-        var request = options.Request(source, question);
+        var request = ShofliApp.Request(state.Options, source, question);
+        sourceIndex = 0;
         state.Watch = new WatchView { Source = source, Question = question, StartedAt = state.Time };
         state.SelectedMoment = 0;
         state.Scroll = 0;
@@ -676,7 +752,7 @@ internal sealed class ShofliUi
         channel = events;
         var cancellation = new CancellationTokenSource();
         watchCancellation = cancellation;
-        var pipeline = service.Create(request, state.Model, state.Effort);
+        var pipeline = ShofliApp.Pipeline(service, request, state.Model, state.Effort);
         background.Add(Task.Run(() => pipeline.RunAsync(events.Writer, cancellation.Token)));
         if (animate)
             transition = new Transition(state.Screen, Screen.Watching, state.Time, 0.75, false);
@@ -705,6 +781,11 @@ internal sealed class ShofliUi
         var watch = state.Watch;
         if (watch is null)
             return;
+        if (watchEvent is QueueEvent item)
+        {
+            state.Watch = new WatchView { Source = item.Source, StartedAt = state.Time, Question = watch.Question, QueueLabel = $"{item.Label} · {item.Index}/{item.Total}" };
+            return;
+        }
         watch.Apply(watchEvent, state.Time);
         switch (watchEvent)
         {
@@ -712,6 +793,7 @@ internal sealed class ShofliUi
                 transition = new Transition(Screen.Watching, Screen.Results, state.Time, 1.7, true);
                 state.Go(Screen.Results, delay: 1.7 * 0.55);
                 state.MomentsFocused = true;
+                if (startupQuestion is not null) Ask(startupQuestion);
                 break;
             case FailedEvent when state.Screen == Screen.Watching:
                 transition = new Transition(Screen.Watching, Screen.Failed, state.Time, 0.6, false);

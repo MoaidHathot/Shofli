@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+- Full-duration visual overviews, chapter-aware long transcripts, bounded sampling, original audio and partial-run recovery with Zakira.Replay 0.17.6.
+- Quick, Balanced and Deep modes. Smart close-ups follow the transcript, question, scene changes and model requests. Inspect actual coverage with D.
+- F5 opens the control room. Ask follow-ups with A, review a proposed revisit before retrieving more evidence, and browse transcript or frames with V and F.
+- Search and resume saved sessions with F7. Export Markdown, JSON and standalone HTML with S. Choose a report style and answer language, including RTL text.
+- Compare videos or watch a limited playlist or channel. Use F8 for all actions.
+
 ## [0.1.1]
 
 - Shofli uses Zakira.Replay 0.17.5 to prefer original captions over translations, including on dubbed YouTube videos. Replay tries the next track if a download fails and stops at the first usable transcript.

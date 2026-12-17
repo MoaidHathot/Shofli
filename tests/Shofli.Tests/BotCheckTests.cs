@@ -143,9 +143,20 @@ public sealed class BotCheckTests
     {
         Assert.True(VideoSource.TryParse("https://example.com/talk", out var source, out _));
         using var web = new WebMetadata("test");
-        var pipeline = new WatchPipeline(new WatchRequest(source, null), replay, new FakeAnalyst(), web) { RetryPause = TimeSpan.Zero };
+        var pipeline = new WatchPipeline(new WatchRequest(source, null)
+        {
+            Replay = new ReplayOptions { Settings = new WatchSettings { SaveHistory = false } }
+        }, replay, new FakeAnalyst(), web) { RetryPause = TimeSpan.Zero };
         var channel = Channel.CreateUnbounded<WatchEvent>();
-        await pipeline.RunAsync(channel.Writer, TestContext.Current.CancellationToken);
+        var directory = Directory.CreateTempSubdirectory("watch-test-");
+        try
+        {
+            replay.Directory = directory.FullName;
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "evidence.json"),
+                """{"ocr":[{"timestampSeconds":5,"text":"Coffee"}]}""", TestContext.Current.CancellationToken);
+            await pipeline.RunAsync(channel.Writer, TestContext.Current.CancellationToken);
+        }
+        finally { directory.Delete(true); }
         var events = new List<WatchEvent>();
         await foreach (var watchEvent in channel.Reader.ReadAllAsync(TestContext.Current.CancellationToken))
             events.Add(watchEvent);
@@ -156,13 +167,14 @@ public sealed class BotCheckTests
     private sealed class FakeReplay(params string[] analyses) : ReplayRunner(new ReplayOptions())
     {
         public int Analyses { get; private set; }
+        public string Directory { get; set; } = "";
 
         public override Task<ReplayCommandResult> RunAsync(IReadOnlyList<string> arguments, Action<string>? onLog,
             CancellationToken cancellationToken)
         {
             if (arguments[0] != "analyze")
                 return Task.FromResult(new ReplayCommandResult(0, """{"frames":[]}""", []));
-            var reply = analyses[Math.Min(Analyses, analyses.Length - 1)];
+            var reply = analyses[Math.Min(Analyses, analyses.Length - 1)].Replace(@"C:\\no-such-run\\r", Directory.Replace('\\', '/'));
             Analyses++;
             return Task.FromResult(new ReplayCommandResult(reply.Contains("\"failed\"", StringComparison.Ordinal) ? 1 : 0, reply, []));
         }

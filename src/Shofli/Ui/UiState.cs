@@ -42,6 +42,9 @@ internal sealed class WatchView
     public List<TimedLine> Log { get; } = [];
     public List<TimedLine> Agent { get; } = [];
     public List<TimedLine> Notices { get; } = [];
+    public EvidenceStats? Coverage { get; private set; }
+    public int FrameCount { get; private set; }
+    public string? QueueLabel { get; set; }
     public double StartedAt { get; init; }
     public double? FinishedAt { get; private set; }
     public WatchResult? Result { get; private set; }
@@ -96,7 +99,12 @@ internal sealed class WatchView
                 ThumbnailAt = now;
                 break;
             case FrameEvent frame:
+                FrameCount++;
                 Frames.Add(new FrameView(frame.Seconds, frame.Image, frame.Targeted, now));
+                if (Frames.Count > 12) Frames.RemoveAt(0);
+                break;
+            case CoverageEvent coverage:
+                Coverage = coverage.Stats;
                 break;
             case AgentEvent agent:
                 Add(Agent, new TimedLine(now, DisplayText.Sanitize(agent.Text), !agent.Thinking), 40);
@@ -106,6 +114,7 @@ internal sealed class WatchView
                 break;
             case CompletedEvent completed:
                 Result = completed.Result;
+                Coverage = completed.Result.Stats;
                 FinishedAt = now;
                 break;
             case FailedEvent failed:
@@ -148,6 +157,7 @@ internal sealed class UiState
     public bool Paused { get; set; }
     public bool Help { get; set; }
     public bool Quit { get; set; }
+    public AppOptions Options { get; set; } = new();
     public string? Notice { get; private set; }
     public double NoticeUntil { get; private set; }
 

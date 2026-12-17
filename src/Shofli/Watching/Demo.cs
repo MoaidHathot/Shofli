@@ -45,6 +45,11 @@ internal static class DemoData
         (702, "Unpopped kernels explained", "Duds have cracked hulls that let the steam leak out early, so the pressure never builds.", 5)
     ];
 
+    public static readonly Evidence Sample = new(
+        [.. KeyMoments.Select(m => new TranscriptSegment(m.Seconds, m.Seconds + 12, m.Caption))],
+        [.. Timeline.Select((t, i) => new FrameRecord($"frame-{i}", "", t.Seconds, i % 3 == 0 ? "demo close-up" : null))],
+        [], [], 754) { TranscriptKind = "Demo · English" };
+
     public static WatchResult Result(string? question, TimeSpan elapsed) => new()
     {
         Verdict = "Twelve minutes of slow-motion popcorn that somehow made me care about starch. Worth it.",
@@ -81,6 +86,8 @@ internal static class DemoData
         Confidence = question is null ? null : "medium",
         Moments = [.. KeyMoments.Select(m => new KeyMoment(m.Seconds, m.Title, m.Caption) { Image = Paint(m.Scene, m.Seconds) })],
         Video = Video,
+        Evidence = Sample,
+        Stats = EvidenceStats.Measure(Sample, Video, new(), Timeline.Select(t => t.Seconds), passes: 2),
         Source = Source,
         Model = "gpt-6.3-astra",
         ReasoningEffort = "xhigh",
@@ -214,7 +221,9 @@ internal sealed class DemoPipeline(WatchRequest request) : IWatchPipeline
             foreach (var thought in new[] { "Drafting a TL;DW that fits in one breath", "Deciding how sassy the verdict can be (very)" })
                 await Step(1.0, new AgentEvent(thought, Thinking: true));
             await Step(0.8, new AgentEvent("drafting... 1,800 characters so far"), new StageEvent(StageId.Verdict, StageStatus.Done, "rated 8.5/10"));
-            await Step(0.3, new CompletedEvent(DemoData.Result(request.Question, DateTime.UtcNow - started)));
+            var result = DemoData.Result(request.Question, DateTime.UtcNow - started) with { Settings = request.Settings };
+            if (request.OutputPath is not null) result = result with { ReportPath = await ReportWriter.SaveAsync(result, request.OutputPath, cancellationToken) };
+            await Step(0.3, new CompletedEvent(result));
         }
         catch (OperationCanceledException)
         {

@@ -9,7 +9,7 @@ internal static class ImageComposer
 {
     public static RgbImage Grid(IReadOnlyList<(RgbImage Image, string Label)> cells, int cellWidth = 480, int cellHeight = 270)
     {
-        var columns = cells.Count <= 4 ? 2 : cells.Count <= 9 ? 3 : 4;
+        var columns = cells.Count switch { 1 => 1, <= 4 => 2, <= 9 => 3, <= 16 => 4, <= 25 => 5, _ => 6 };
         var rows = (cells.Count + columns - 1) / columns;
         const int gap = 6;
         var width = columns * cellWidth + (columns + 1) * gap;
@@ -20,9 +20,11 @@ internal static class ImageComposer
         {
             var x0 = gap + i % columns * (cellWidth + gap);
             var y0 = gap + i / columns * (cellHeight + gap);
-            var scaled = cells[i].Image.Cover(cellWidth, cellHeight);
-            for (var y = 0; y < cellHeight; y++)
-                Buffer.BlockCopy(scaled.Pixels, y * cellWidth * 3, pixels, ((y0 + y) * width + x0) * 3, cellWidth * 3);
+            var scaled = cells[i].Image.Fit(cellWidth, cellHeight);
+            var left = x0 + (cellWidth - scaled.Width) / 2;
+            var top = y0 + (cellHeight - scaled.Height) / 2;
+            for (var y = 0; y < scaled.Height; y++)
+                Buffer.BlockCopy(scaled.Pixels, y * scaled.Width * 3, pixels, ((top + y) * width + left) * 3, scaled.Width * 3);
             Label(pixels, width, x0 + 8, y0 + 8, cells[i].Label);
         }
         return new RgbImage(width, height, pixels);

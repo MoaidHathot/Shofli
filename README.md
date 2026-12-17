@@ -80,6 +80,67 @@ and press Enter to open the video at that moment.
 Frames are real photos in terminals that support Sixel (Windows Terminal 1.22+, WezTerm, foot and
 others) and block art everywhere else. When Shofli exits, the verdict stays in your scrollback.
 
+## Choose how I watch
+
+Press **F5** for the control room. `Tab` changes pages, arrows change choices, and `Enter` edits
+a value. `Esc` applies your settings. Click the mode chips or press **F6** to cycle modes. Use
+**F8** on a verdict for the remote. Everything below is available from these screens.
+
+| Mode | Baseline | What happens |
+|---|---:|---|
+| Quick | 12 | One verdict pass for ordinary videos, plus up to two smart checks. |
+| Balanced (default) | 36 | Whole-video overview, up to four smart checks, then close-ups and a second pass. |
+| Deep | 96 | Up to eight smart checks, local OCR, visual detail passes in groups of 24 and chapter notes. |
+
+`--frames` overrides the baseline, not the additional captures. Shofli samples the selected
+interval, looks for chapter boundaries, changes between frame hashes, question matches and
+interesting transcript cues, then requests exact times from Replay. In Balanced and Deep, the
+model can also nominate extra stills for verification. `F` opens the smart stills; press it
+again for every frame, including those that didn't make the highlights. `D` shows the number
+of frames actually supplied, their distribution, OCR, caption source, audio and cache status.
+Coverage is the union of timed caption intervals. HIGH means at least 65% cue coverage and
+stills in five of six time bins on a complete run. FAIR requires 45% cue coverage or four bins.
+These measure evidence breadth, separately from the model's confidence in an answer.
+
+```sh
+dnx Shofli -- --quick https://youtu.be/wGzd_8Dv1ZA
+dnx Shofli -- --deep --from 10:00 --to 18:00 --style technical --language he https://youtu.be/wGzd_8Dv1ZA
+dnx Shofli -- --transcript-only --stt --style meeting recording.mp4
+dnx Shofli -- compare first.mp4 second.mp4 "Where do they disagree?"
+dnx Shofli -- playlist "https://www.youtube.com/playlist?list=..." --latest 5
+dnx Shofli -- channel https://www.youtube.com/@channel --latest 3
+```
+
+On **F5 → Watch**, change Source to Compare (enter the second link or file here), Playlist or
+Channel. Put the first video or collection URL on the main card. Collections use the first
+1–50 entries returned by yt-dlp (default 5), one watch at a time, then a comparison with
+numbered sources. Each video uses model calls. `Tab` changes sources inside viewers.
+
+### Ask, revisit, search and export
+
+**A** opens the conversation. Shofli reads matching speech, surrounding context, OCR,
+moments, earlier questions and available stills before proposing another look. **Ask** shows
+the reason, video and times; `Y` approves just that check. `N`, `Esc`, `Enter` or redirected
+stdin declines. **Never** limits follow-ups to saved evidence. **Auto** allows a bounded check
+without asking. Each question can trigger at most one visit: up to five timestamps or a
+speech window of up to 45 seconds. Replay may need to download media. Enable STT separately
+for local Whisper when retrying captions. The policy is under **F5 → Watch**. It applies to
+fetching new footage, not to sending evidence to Copilot for the answer.
+
+```sh
+dnx Shofli -- history --plain
+dnx Shofli -- search "OLED color accuracy" --json
+dnx Shofli -- resume latest --follow-up "What did he measure at 5:17?" --revisit never
+dnx Shofli -- resume <history-id> --plain -o report.html
+```
+
+**F7** opens the library. Type to search across saved titles, summaries, spoken words, OCR and
+moments. Enter reopens a report without re-analyzing the video. Use its history ID, `latest`,
+or the Replay run ID for the most recent matching watch. **S** exports the current verdict
+and conversation. `Tab` changes formats. HTML embeds moment pictures, links, chapter sections
+and searchable captions. The TUI uses system ICU for Arabic shaping and bidirectional text
+where available; clipboard and exported text stay in logical order.
+
 ## Options
 
 | Option | What it does |
@@ -89,13 +150,22 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 | `-m`, `--model <id or name>` | The Copilot model: `gpt-6.3-astra` by default. |
 | `-r`, `--reasoning <effort>` | `none`, `low`, `medium`, `high`, `xhigh` or `max`: `xhigh` by default. |
 | `--moments <5-10>` | How many key moments to pick (8 by default). |
+| `--quick`, `--balanced`, `--deep` | Choose a mode, also `--mode <name>`. |
+| `--frames <4-120>`, `--no-smart-frames` | Set the baseline budget or disable extra cue/scene inspections. Key moments still get stills. |
+| `--transcript-only`, `--require-transcript`, `--visual-only` | Skip all frames, insist on speech, or skip speech. Visual only needs a vision model. |
+| `--from`, `--to` | Focus on a time range in seconds, m:ss or h:mm:ss. Keep source timestamps. |
+| `--ocr auto\|on\|off` | Auto uses local OCR in Deep and for questions about screen text in Balanced. May download models. |
+| `--style <name>` | `classic`, `technical`, `executive`, `study-notes`, `recipe` or `meeting`. |
+| `--language <name or code>` | Output language, independent of caption selection. |
+| `--revisit ask\|never\|auto`, `--follow-up <text>` | Extra evidence policy and next question. |
+| `--no-history` | Don't save a new library entry. Replay artifacts and run reports are separate. |
 | `--captions <langs>` | Override Replay's caption preferences, e.g. `fr,auto` for French first, then automatic selection. |
 | `--stt` | Transcribe locally if captions can't be retrieved (slow; downloads a Whisper model). |
 | `--cookies-from-browser <browser>` | Watch as you: use your browser's sign-in (see the [FAQ](#faq)). |
 | `--cookies <file>` | The same, from an exported cookies file. |
 | `--fresh` | Analyze again instead of reusing an earlier run of the same video. |
 | `--plain`, `--json` | No animation: progress goes to stderr and the report (Markdown or JSON) to stdout. |
-| `-o`, `--output <file>` | Also save the report (`.md` or `.json`). |
+| `-o`, `--output <file>` | Also save the report (`.md`, `.json` or self-contained `.html`). |
 | `--theme <name>` | `matinee`, `popcorn`, `synthwave` or `noir`. |
 | `--list-models` | Your Copilot models and the reasoning efforts each one supports. |
 | `--doctor` | Check everything Shofli needs (add `--json` for machine-readable results). |
@@ -107,7 +177,8 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 | Environment variable | What it does |
 |---|---|
 | `SHOFLI_MODEL`, `SHOFLI_REASONING` | The default model and reasoning effort. |
-| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.5` by default). |
+| `SHOFLI_REPLAY` | The Zakira.Replay package to run (`Zakira.Replay@0.17.6` by default). |
+| `SHOFLI_LIBRARY` | Override the local history folder. |
 | `SHOFLI_COPILOT_HOME` | Copilot's home folder (otherwise `COPILOT_HOME`, then `~/.copilot`). |
 
 ## Keys
@@ -115,7 +186,10 @@ others) and block art everywhere else. When Shofli exits, the verdict stays in y
 | Screen | Keys |
 |---|---|
 | Card | `Tab` next, `Enter` go, `Ctrl+V` paste, `F2` model, `F3` reasoning, `F4` theme, `Esc` quit |
-| Watching | `Esc` stop, `Space` pause the animation, `T` theme |
+| Card or verdict | `F5` settings, `F6` mode, `F7` library, `F8` actions |
+| Watching | `Esc` stop, `Space` pause the animation, `D` evidence, `T` theme |
+| Verdict tools | `A` ask, `V` or `/` transcript, `F` frames, `D` evidence, `H` history, `R` retry, `S` export |
+| Viewers | `Tab` source, `Enter` open timestamp, `Ctrl+F` jump from speech to frame, `V` jump back to speech |
 | Verdict | `←` `→` moments, `Enter` open at that moment, `↑` `↓` scroll, `O` open the video, `C` copy the report, `N` new video, `Q` quit |
 
 `F1` shows every key (so does `?`, except while you're typing in a text field). The mouse works
@@ -123,14 +197,12 @@ too: click the fields, the button, the model and reasoning chips, and the moment
 
 ## How it works
 
-1. **Eyes.** Shofli runs `dotnet dnx Zakira.Replay@0.17.5 -- analyze`, a pinned version, launched
-   without a shell. Zakira.Replay uses yt-dlp and ffmpeg to collect the metadata, the captions and
-   24 frames, and lays the frames out on a labeled contact sheet. Its progress drives the pipeline
-   on screen. When YouTube answers with its bot check, Shofli knocks again (see the [FAQ](#faq)).
-2. **Brains.** One Copilot session, two prompts. The model reads the transcript and the contact
-   sheet, then picks the key moments. Shofli captures the exact frames at those timestamps and tiles
-   them into one labeled image, and the model writes the verdict, the summary and the answer,
-   citing timestamps.
+1. **Eyes.** Shofli runs `dotnet dnx Zakira.Replay@0.17.6 -- analyze` without a shell. It sets an
+   explicit baseline budget and makes a labeled overview spanning the selected interval. It keeps
+   a rolling filmstrip and loads detailed images when needed.
+2. **Brains.** Copilot reads timestamped evidence and picks key moments. Very long transcripts are
+   split near chapters and condensed in independent sessions before synthesis, including the end.
+   Text-only models receive no attachments. Partial runs recover usable evidence from the manifest.
 3. **The show.** Shofli draws everything itself: a diffing ANSI renderer, 2×4 subpixel block art, a
    Sixel encoder, and a critter made of anti-aliased shapes.
 
@@ -139,14 +211,17 @@ back. The session is deleted afterwards.
 
 ## Your data
 
-What leaves your machine: the video's metadata, its transcript and two images (the contact sheet
-and the key moments) go to the model through your own Copilot account.
+What leaves your machine: the selected video's metadata, transcript, OCR, questions, relevant
+conversation and labeled images go to the model through your own Copilot account. The number
+of model calls and images varies by mode, length and follow-ups.
 
 What stays: Zakira.Replay keeps each run, including any downloaded media, where your Zakira.Replay
 configuration says. Without one, runs go to `Shofli/runs` in your local application data folder:
 `%LOCALAPPDATA%\Shofli\runs` on Windows, `~/.local/share/Shofli/runs` on Linux, and
 `~/Library/Application Support/Shofli/runs` on macOS. Each watch saves `report.md` and `report.json`
-in its run's `shofli` folder.
+in its run's `shofli` folder. The local `Shofli/library` folder stores dated snapshots containing
+report text, conversation, transcript, settings and frame paths. Deleting Replay's images means
+those stills won't be available on resume. Export HTML first for a portable copy.
 
 ## FAQ
 

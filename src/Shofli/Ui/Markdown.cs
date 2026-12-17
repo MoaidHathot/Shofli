@@ -12,8 +12,9 @@ internal sealed record StyledLine(IReadOnlyList<Span> Spans, int Indent = 0)
 
     public void Draw(Canvas c, int x, int y, int maxWidth)
     {
-        var cursor = x + Indent;
-        foreach (var span in Spans)
+        var rtl = Spans.Count > 0 && Bidi.RightToLeft(Spans.FirstOrDefault(s => s.Text.Any(char.IsLetter)).Text ?? "");
+        var cursor = rtl ? x + Math.Max(0, maxWidth - Indent - Spans.Sum(s => DisplayText.Width(s.Text))) : x + Indent;
+        foreach (var span in rtl ? Spans.Reverse() : Spans)
         {
             var remaining = x + maxWidth - cursor;
             if (remaining <= 0)

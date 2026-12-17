@@ -134,6 +134,8 @@ internal sealed class CopilotAnalyst(CopilotHost host, string model, string effo
 
     public string Model { get; private set; } = model;
     public string ReasoningEffort { get; private set; } = effort;
+    public bool SupportsVision { get; private set; } = true;
+    public IAnalyst Fork() => new CopilotAnalyst(host, requestedModel, requestedEffort);
 
     public async Task<IReadOnlyList<string>> StartAsync(CancellationToken cancellationToken)
     {
@@ -146,8 +148,9 @@ internal sealed class CopilotAnalyst(CopilotHost host, string model, string effo
         var effort = CopilotHost.ResolveEffort(requestedEffort, model, out var effortWarning);
         if (effortWarning is not null) warnings.Add(effortWarning);
         ReasoningEffort = effort ?? "default";
-        if (model is { Vision: false })
-            warnings.Add($"{model.Name} can't see images, so it will judge from the transcript only.");
+        SupportsVision = model?.Vision != false;
+        if (!SupportsVision)
+            warnings.Add($"{model?.Name ?? Model} can't see images, so it will judge from the transcript only.");
 
         var options = new CreateSessionOptions
         {
@@ -178,7 +181,7 @@ internal sealed class CopilotAnalyst(CopilotHost host, string model, string effo
         var message = new MessageOptions { Prompt = prompt };
         var attachments = images.Where(File.Exists)
             .Select(path => (Attachment)new AttachmentFile { Path = path, DisplayName = Path.GetFileName(path) }).ToList();
-        if (attachments.Count > 0)
+        if (SupportsVision && attachments.Count > 0)
             message.Attachments = attachments;
         try
         {

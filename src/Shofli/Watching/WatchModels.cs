@@ -57,12 +57,16 @@ internal sealed record ThumbnailEvent(RgbImage Image) : WatchEvent;
 internal sealed record FrameEvent(double Seconds, string Path, RgbImage Image, bool Targeted) : WatchEvent;
 internal sealed record AgentEvent(string Text, bool Thinking = false) : WatchEvent;
 internal sealed record NoticeEvent(string Text) : WatchEvent;
+internal sealed record CoverageEvent(EvidenceStats Stats) : WatchEvent;
+internal sealed record QueueEvent(string Label, int Index, int Total, VideoSource Source) : WatchEvent;
 internal sealed record CompletedEvent(WatchResult Result) : WatchEvent;
 internal sealed record FailedEvent(string Message, string? Hint = null) : WatchEvent;
 
 internal sealed record KeyMoment(double Seconds, string Title, string Caption)
 {
     public string? FramePath { get; init; }
+    public int SourceIndex { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public RgbImage? Image { get; init; }
 }
 
@@ -85,4 +89,18 @@ internal sealed record WatchResult
     public string ReasoningEffort { get; init; } = "";
     public TimeSpan Elapsed { get; init; }
     public IReadOnlyList<string> Warnings { get; init; } = [];
+    public string? RunId { get; init; }
+    public Job Job { get; init; }
+    public string? HistoryId { get; init; }
+    public DateTimeOffset WatchedAt { get; init; } = DateTimeOffset.Now;
+    public WatchSettings Settings { get; init; } = new();
+    public Evidence? Evidence { get; init; }
+    public EvidenceStats? Stats { get; init; }
+    public IReadOnlyList<ConversationTurn> Conversation { get; init; } = [];
+    public IReadOnlyList<WatchResult> Sources { get; init; } = [];
+    public WatchResult ForMoment(KeyMoment moment) => Sources.Count > moment.SourceIndex ? Sources[moment.SourceIndex] : this;
+    public string Link(KeyMoment moment) => ForMoment(moment).Source.DeepLink(moment.Seconds, ForMoment(moment).Video.WebpageUrl);
 }
+
+internal sealed record ConversationTurn(string Question, string Answer, string Confidence, IReadOnlyList<FrameRecord> Captures, int SourceIndex = 0,
+    string Basis = "saved evidence");

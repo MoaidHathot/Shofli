@@ -151,7 +151,13 @@ internal static class IntakeScene
                 CellStyle.Italic, maxWidth: fieldWidth);
         y += titleRows;
 
-        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "VIDEO", "YouTube, any video page, or a local file", state.Url,
+        var sourceLabel = state.Options.Job switch { Job.Compare => "VIDEO A", Job.Channel => "CHANNEL", Job.Playlist => "PLAYLIST", _ => "VIDEO" };
+        var hint = state.Options.Job switch
+        {
+            Job.Compare => "F5 to set video B", Job.Channel or Job.Playlist => $"first {state.Options.Settings.Latest} · F5 to change",
+            _ => "YouTube, any video page, or a local file"
+        };
+        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), sourceLabel, hint, state.Url,
             "https://www.youtube.com/watch?v=...", theme, time, state.Focus == 0, ctx.Hovered("url"), urlValid, "url", paper);
         y += 5;
         Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "QUESTION", "optional", state.Question,
@@ -170,8 +176,29 @@ internal static class IntakeScene
             c.Text(fieldX, y, error, theme.Danger, CellStyle.Bold, maxWidth: fieldWidth);
         else if (state.Notice is { } notice)
             c.Text(fieldX, y, notice, theme.Warning, maxWidth: fieldWidth);
-        else if (chipX == fieldX + goWidth + 6)
-            c.Text(fieldX, y, $"{state.Model} · {state.Effort}   (F2 / F3 to change)", theme.Muted, CellStyle.Italic, maxWidth: fieldWidth);
+        else if (y < contentBottom)
+        {
+            var x = fieldX;
+            var s = state.Options.Settings;
+            void Control(string text, string id, int index, bool active)
+            {
+                var color = active ? theme.Primary : ctx.Hovered(id, index) ? theme.Accent : theme.Muted;
+                var n = c.Text(x, y, $" {text} ", active ? theme.Background : color, CellStyle.Bold,
+                    maxWidth: fieldX + fieldWidth - x, background: active ? color : Rgb.Lerp(paper, color, .10));
+                c.Hotspots.Add(new Hotspot(new Rect(x, y, n, 1), id, index));
+                x += n + 1;
+            }
+            if (fieldWidth >= 53)
+                foreach (var mode in Enum.GetValues<WatchMode>()) Control(mode.ToString(), "mode", (int)mode, mode == s.Mode);
+            else Control(s.Mode.ToString(), "settings", -1, true);
+            Control("F5 Options", "settings", -1, false);
+            Control("F7 Library", "library", -1, false);
+            if (y + 1 < contentBottom)
+            {
+                var evidence = s.TranscriptOnly ? "transcript only" : s.VisualOnly ? "visual only" : $"{s.Budget(state.Options.Frames)} samples{(s.SmartFrames ? " + smart seeks" : "")}";
+                c.Text(fieldX, y + 1, $"{evidence}  ·  {s.Range}  ·  {s.Style}  ·  {s.Language}", theme.Secondary, CellStyle.Italic, maxWidth: fieldWidth);
+            }
+        }
         y += 2;
         if (contentBottom - y >= 5)
         {
@@ -194,7 +221,7 @@ internal static class IntakeScene
 
         if (breadcrumb)
             Breadcrumb(c, card, theme, paper, 0, ctx.Version);
-        var footer = new List<(string, string)> { ("Tab", "next"), ("Enter", "go"), ("Ctrl+V", "paste") };
+        var footer = new List<(string, string)> { ("F5", "options"), ("F6", "mode"), ("F7", "library"), ("Tab", "next"), ("Enter", "go"), ("Ctrl+V", "paste") };
         if (!layout.Compact) footer.AddRange([("F2", "model"), ("F3", "reasoning"), ("F4", "theme")]);
         footer.Add(("Esc", "quit"));
         Widgets.Footer(c, card.X + 2, Math.Min(c.Height - 1, card.Bottom + 1), card.Width - 4, theme, footer,

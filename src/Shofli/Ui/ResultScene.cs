@@ -42,12 +42,26 @@ internal static class ResultScene
             Moments(c, ctx, new Rect(x, top, inner, bottom - top), result, since, tabs: true);
         else
             TextPanel(c, ctx, new Rect(x, top, inner, bottom - top), result, since, tabs: true);
-        if (result.ReportPath is { } report && roomy)
+        if (result.Stats is { } stats && roomy)
+        {
+            c.Text(x, card.Bottom - 3, $"[D] Evidence  {stats.Line}", theme.Primary, maxWidth: inner);
+            c.Hotspots.Add(new Hotspot(new Rect(x, card.Bottom - 3, inner, 1), "evidence"));
+        }
+        else if (result.ReportPath is { } report && roomy)
             c.Text(x, card.Bottom - 3, $"report: {DisplayText.RedactHome(report)}", theme.Muted, CellStyle.Italic, maxWidth: inner);
         IntakeScene.Breadcrumb(c, card, theme, paper, 2, ctx.Version);
+        if (card.Width >= 74)
+        {
+            Widgets.Badge(c, card.Right - 27, card.Y + 1, "F8 Remote", theme.Accent, paper);
+            c.Hotspots.Add(new Hotspot(new Rect(card.Right - 27, card.Y + 1, 11, 1), "actions"));
+            if (card.Width > 102)
+            {
+                Widgets.Badge(c, card.Right - 37, card.Y + 1, "A Ask", theme.Primary, paper);
+                c.Hotspots.Add(new Hotspot(new Rect(card.Right - 37, card.Y + 1, 7, 1), "ask"));
+            }
+        }
         Widgets.Footer(c, card.X + 2, Math.Min(c.Height - 1, card.Bottom + 1), card.Width - 4, theme,
-            [("←/→", "moments"), ("Enter", "open at time"), ("↑/↓", "scroll"), ("O", "open video"), ("C", "copy"),
-                ("N", "new video"), ("T", "theme"), ("Q", "quit")],
+            [("A", "ask"), ("F8", "all actions"), ("V", "transcript"), ("F", "frames"), ("S", "save"), ("←/→", "moments"), ("Enter", "open"), ("N", "new"), ("Q", "quit")],
             $"{result.Rating:0.#}/10", theme.Warning);
         if (!ctx.Snapshot)
             ctx.Confetti.Draw(c, theme, time);
@@ -60,7 +74,7 @@ internal static class ResultScene
         var x = area.X;
         var verdict = DisplayText.Sanitize(result.Verdict);
         var video = result.Video;
-        var saved = video.DurationSeconds is { } duration && duration > result.Elapsed.TotalSeconds + 30
+        var saved = result.Settings.End(video.DurationSeconds) - (result.Settings.From ?? 0) is { } duration && duration > result.Elapsed.TotalSeconds + 30
             ? $"saved you {Time.Stamp(duration - result.Elapsed.TotalSeconds)} of watching" : null;
         if (area.Height < 8)
         {
@@ -132,7 +146,7 @@ internal static class ResultScene
     {
         if (cache is { } hit && ReferenceEquals(hit.Result, result) && hit.Width == width && hit.Theme == theme.Name)
             return hit.Lines;
-        string Link(double seconds) => result.Source.DeepLink(seconds, result.Video.WebpageUrl);
+        Func<double, string>? Link = result.Sources.Count > 0 ? null : seconds => result.Source.DeepLink(seconds, result.Video.WebpageUrl);
         var lines = new List<StyledLine>();
         void Header(string text, Rgb color)
         {
@@ -165,6 +179,11 @@ internal static class ResultScene
         {
             Header("TAKEAWAYS", theme.Accent);
             lines.AddRange(Markdown.Layout(string.Join('\n', result.Takeaways.Select(t => $"- {t}")), width, theme, Link));
+        }
+        foreach (var turn in result.Conversation)
+        {
+            Header("FOLLOW UP", theme.Secondary);
+            lines.AddRange(Markdown.Layout($"> {turn.Question}\n{turn.Answer}", width, theme, Link));
         }
         cache = (result, width, theme.Name, lines);
         return lines;
@@ -294,7 +313,7 @@ internal static class ResultScene
         c.Text(textX, textY, stamp, theme.Background, CellStyle.Bold, background: theme.Accent);
         var titleLines = DisplayText.Wrap(DisplayText.Sanitize(moment.Title), Math.Max(4, textWidth - stamp.Length - 1));
         c.Text(textX + stamp.Length + 1, textY, titleLines[0], theme.Text, CellStyle.Bold, maxWidth: textWidth - stamp.Length - 1,
-            link: result.Source.DeepLink(moment.Seconds, result.Video.WebpageUrl));
+            link: result.Link(moment));
         var captionTop = textY + 1;
         var captionBottom = inner.Bottom - timelineRows - (horizontal ? 0 : 0);
         var caption = DisplayText.Wrap(DisplayText.Sanitize(moment.Caption), Math.Max(4, textWidth));
@@ -307,25 +326,34 @@ internal static class ResultScene
     {
         var theme = ctx.Theme;
         var state = ctx.State;
-        var duration = result.Video.DurationSeconds ?? Math.Max(1, result.Moments.Max(m => m.Seconds) * 1.05);
+        if (result.Sources.Count > 0)
+        {
+            var source = result.ForMoment(result.Moments[state.SelectedMoment]);
+            c.Text(area.X, area.Y + 1, DisplayText.Sanitize(source.Video.Title ?? source.Source.DisplayName), theme.Primary, maxWidth: area.Width);
+            c.Text(area.X, area.Y + 2, "Tab in the viewer to change videos", theme.Muted, maxWidth: area.Width);
+            return;
+        }
+        var start = result.Settings.From ?? 0;
+        var endTime = result.Settings.End(result.Video.DurationSeconds) ?? Math.Max(start + 1, result.Moments.Max(m => m.Seconds) * 1.05);
+        var duration = Math.Max(.1, endTime - start);
         var y = area.Y + 1;
         var width = area.Width;
         for (var col = 0; col < width; col++)
         {
-            var position = (state.SelectedMoment < result.Moments.Count ? result.Moments[state.SelectedMoment].Seconds : 0) / duration;
+            var position = (result.Moments[state.SelectedMoment].Seconds - start) / duration;
             var played = col / (double)Math.Max(1, width - 1) <= position;
             c.Set(area.X + col, y, c.Ascii ? '-' : played ? '━' : '─', played ? theme.Spectrum(col / (double)width * 0.6) : theme.Muted.Scale(0.7));
         }
         foreach (var chapter in result.Video.Chapters)
         {
-            var col = (int)Math.Round(chapter.Start / duration * (width - 1));
+            var col = (int)Math.Round((chapter.Start - start) / duration * (width - 1));
             if (col > 0 && col < width)
                 c.Set(area.X + col, y, c.Ascii ? '+' : '┼', theme.Muted);
         }
         for (var i = 0; i < result.Moments.Count; i++)
         {
             var moment = result.Moments[i];
-            var col = Math.Clamp((int)Math.Round(moment.Seconds / duration * (width - 1)), 0, width - 1);
+            var col = Math.Clamp((int)Math.Round((moment.Seconds - start) / duration * (width - 1)), 0, width - 1);
             var selected = i == state.SelectedMoment;
             var hovered = ctx.Hovered("moment", i);
             var color = selected ? theme.Accent : hovered ? theme.Text : theme.Primary;
@@ -338,8 +366,8 @@ internal static class ResultScene
                 c.Text(lx, y - 1, label, color, CellStyle.Bold);
             }
         }
-        c.Text(area.X, y + 1, "0:00", theme.Muted);
-        var end = Time.Stamp(duration);
+        c.Text(area.X, y + 1, Time.Stamp(start), theme.Muted);
+        var end = Time.Stamp(endTime);
         c.Text(area.Right - end.Length, y + 1, end, theme.Muted);
     }
 }

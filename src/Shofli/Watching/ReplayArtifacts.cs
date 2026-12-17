@@ -6,7 +6,7 @@ namespace Shofli.Watching;
 
 internal sealed record TranscriptSegment(double Start, double End, string Text, string? Speaker = null);
 
-internal sealed record FrameRecord(string Id, string Path, double Seconds);
+internal sealed record FrameRecord(string Id, string Path, double Seconds, string? Reason = null, string? Hash = null);
 
 internal sealed record TimedNote(double Seconds, string Text);
 
@@ -23,7 +23,20 @@ internal sealed record ReplayRun(string RunId, string Directory, string Status, 
     string? Title, double? DurationSeconds, bool Reused = false);
 
 internal sealed record Evidence(IReadOnlyList<TranscriptSegment> Transcript, IReadOnlyList<FrameRecord> Frames,
-    IReadOnlyList<TimedNote> Ocr, IReadOnlyList<TimedNote> Vision, double? DurationSeconds);
+    IReadOnlyList<TimedNote> Ocr, IReadOnlyList<TimedNote> Vision, double? DurationSeconds)
+{
+    public string? TranscriptKind { get; init; }
+    public string? TranscriptSource { get; init; }
+    public bool AudioExtracted { get; init; }
+    public Evidence Window(WatchSettings s) => this with
+    {
+        Transcript = s.VisualOnly ? [] : [.. Transcript.Where(c => c.End > (s.From ?? 0) && c.Start < (s.To ?? double.PositiveInfinity))
+            .Select(c => c with { Start = Math.Max(s.From ?? 0, c.Start), End = Math.Min(c.End, s.To ?? double.PositiveInfinity) })],
+        Frames = s.TranscriptOnly ? [] : [.. Frames.Where(f => s.Contains(f.Seconds)).OrderBy(f => f.Seconds)],
+        Ocr = s.TranscriptOnly ? [] : [.. Ocr.Where(n => s.Contains(n.Seconds))],
+        Vision = s.TranscriptOnly ? [] : [.. Vision.Where(n => s.Contains(n.Seconds))]
+    };
+}
 
 internal static partial class ReplayArtifacts
 {
@@ -70,6 +83,44 @@ internal static partial class ReplayArtifacts
         return frames;
     }
 
+    public static async Task<Evidence> ReadRunEvidenceAsync(ReplayRun run, CancellationToken cancellationToken)
+    {
+        // Only the current manifest is authoritative after a partial run; an older
+        // evidence.json might still be sitting in this directory.
+        var evidence = run.Status == "partial" ? new Evidence([], [], [], [], run.DurationSeconds)
+            : await ReadEvidenceAsync(run.Directory, cancellationToken);
+        var manifestPath = Path.Combine(run.Directory, "manifest.json");
+        var transcript = run.TranscriptPath;
+        if (File.Exists(manifestPath))
+        {
+            await using var stream = File.OpenRead(manifestPath);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var root = doc.RootElement;
+            transcript ??= String(root, "transcriptPath");
+            evidence = evidence with
+            {
+                TranscriptKind = String(root, "transcriptKind"), TranscriptSource = String(root, "transcriptSource"),
+                AudioExtracted = String(root, "audioPath") is not null,
+                Frames = evidence.Frames.Count == 0 ? Frames(root, run.Directory) : evidence.Frames
+            };
+        }
+        if (transcript is null || evidence.Transcript.Count > 0) return evidence;
+        var path = Resolve(run.Directory, transcript);
+        if (!File.Exists(path) || Path.GetRelativePath(run.Directory, path).StartsWith("..", StringComparison.Ordinal)) return evidence;
+        var segments = new List<TranscriptSegment>();
+        await foreach (var line in File.ReadLinesAsync(path, cancellationToken))
+        {
+            var cue = MarkdownCue().Match(line);
+            if (!cue.Success || !Time.TryParse(cue.Groups[1].Value, out var start)) continue;
+            var end = Time.TryParse(cue.Groups[2].Value, out var until) ? until : start + 1;
+            segments.Add(new TranscriptSegment(start, Math.Max(start + 0.1, end), cue.Groups[3].Value.Trim()));
+        }
+        return evidence with { Transcript = segments };
+    }
+
+    [GeneratedRegex(@"^\s*\*{0,2}\[([\d:.]+)(?:\s*-\s*([\d:.]+))?\]\*{0,2}\s+(\S.*)$")]
+    private static partial Regex MarkdownCue();
+
     public static async Task<Evidence> ReadEvidenceAsync(string runDirectory, CancellationToken cancellationToken)
     {
         var path = Path.Combine(runDirectory, "evidence.json");
@@ -93,14 +144,21 @@ internal static partial class ReplayArtifacts
                 transcript.Add(new TranscriptSegment(Number(segment, "startSeconds") ?? 0, Number(segment, "endSeconds") ?? 0,
                     text.Trim(), String(segment, "speakerDisplayName") ?? String(segment, "speakerId")));
             }
-        if (root.TryGetProperty("frames", out var list) && list.ValueKind == JsonValueKind.Array)
-            foreach (var frame in list.EnumerateArray())
-                if (String(frame, "path") is { } relative)
-                    frames.Add(new FrameRecord(String(frame, "id") ?? "", Resolve(runDirectory, relative),
-                        Number(frame, "timestampSeconds") ?? 0));
+        frames.AddRange(Frames(root, runDirectory));
         Notes(root, "ocr", "text", ocr);
         Notes(root, "vision", "description", vision);
         return new Evidence(transcript, frames, ocr, vision, duration);
+    }
+
+    private static List<FrameRecord> Frames(JsonElement root, string directory)
+    {
+        List<FrameRecord> frames = [];
+        if (root.TryGetProperty("frames", out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var frame in list.EnumerateArray())
+                if (String(frame, "path") is { } relative)
+                    frames.Add(new FrameRecord(String(frame, "id") ?? "", Resolve(directory, relative),
+                        Number(frame, "timestampSeconds") ?? 0, Hash: String(frame, "perceptualHash")));
+        return frames;
     }
 
     // yt-dlp's dump can be over 10 MB (every format of every stream); only a handful of
@@ -270,7 +328,7 @@ internal static partial class ReplayProgress
     public static (StageId Stage, string? Detail, double? Progress)? Classify(string line)
     {
         if (Contains(line, "Resolving metadata")) return (StageId.Probe, "asking yt-dlp what this is", null);
-        if (Contains(line, "subtitles/captions")) return (StageId.Captions, "looking for captions", null);
+        if (Contains(line, "subtitles/captions") || Contains(line, "sidecar subtitles")) return (StageId.Captions, "looking for captions", null);
         if (Contains(line, "advertises no captions")) return (StageId.Captions, "no captions - I'll use my eyes", null);
         if (Contains(line, "Resolving direct media URL")) return (StageId.Media, "finding the actual video stream", null);
         if (Contains(line, "downloading it once")) return (StageId.Media, "downloading it once for local processing", null);

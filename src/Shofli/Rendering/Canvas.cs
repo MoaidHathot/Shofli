@@ -136,6 +136,7 @@ internal sealed class Canvas
     {
         if (string.IsNullOrEmpty(text) || maxWidth <= 0)
             return 0;
+        text = Bidi.Visual(text);
         var limit = maxWidth == int.MaxValue ? int.MaxValue : x + maxWidth;
         var start = x;
         if (IsSimple(text))

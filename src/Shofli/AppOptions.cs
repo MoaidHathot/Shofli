@@ -1,5 +1,6 @@
 using System.Globalization;
 using Shofli.Terminal;
+using Shofli.Watching;
 
 namespace Shofli;
 
@@ -7,14 +8,18 @@ internal sealed record AppOptions
 {
     public const string DefaultModel = "gpt-6.3-astra";
     public const string DefaultEffort = "xhigh";
-    public const string DefaultReplay = "Zakira.Replay@0.17.5";
+    public const string DefaultReplay = "Zakira.Replay@0.17.6";
 
     public string? Url { get; init; }
     public string? Question { get; init; }
     public string Model { get; init; } = DefaultModel;
     public string Effort { get; init; } = DefaultEffort;
     public int Moments { get; init; } = 8;
-    public int Frames { get; init; } = 24;
+    public int Frames { get; init; }
+    public WatchSettings Settings { get; init; } = new();
+    public Job Job { get; init; }
+    public string? Other { get; init; }
+    public string? FollowUp { get; init; }
     public bool SpeechToText { get; init; }
     public string? Captions { get; init; }
     public string? CookiesFromBrowser { get; init; }
@@ -87,6 +92,23 @@ internal sealed record AppOptions
                 "-r" or "--reasoning" or "--effort" => options with { Effort = OneOf("none", "low", "medium", "high", "xhigh", "max") },
                 "--moments" => options with { Moments = Number(5, 10) },
                 "--frames" => options with { Frames = Number(4, 120) },
+                "--quick" or "--deep" or "--balanced" or "--mode" => options with
+                {
+                    Settings = options.Settings with { Mode = Enum.Parse<WatchMode>(arg == "--mode" ? OneOf("quick", "balanced", "deep") : arg[2..], true) }
+                },
+                "--transcript-only" => options with { Settings = options.Settings with { TranscriptOnly = true } },
+                "--require-transcript" => options with { Settings = options.Settings with { RequireTranscript = true } },
+                "--visual-only" => options with { Settings = options.Settings with { VisualOnly = true } },
+                "--no-smart-frames" => options with { Settings = options.Settings with { SmartFrames = false } },
+                "--no-history" => options with { Settings = options.Settings with { SaveHistory = false } },
+                "--ocr" => options with { Settings = options.Settings with { Ocr = OneOf(WatchSettings.OcrChoices) } },
+                "--style" => options with { Settings = options.Settings with { Style = OneOf(WatchSettings.Styles) } },
+                "--language" or "--lang" => options with { Settings = options.Settings with { Language = Value().Trim() } },
+                "--from" => options with { Settings = options.Settings with { From = WatchSettings.ParseTime(Value()) } },
+                "--to" => options with { Settings = options.Settings with { To = WatchSettings.ParseTime(Value()) } },
+                "--latest" => options with { Settings = options.Settings with { Latest = Number(1, 50) } },
+                "--revisit" => options with { Settings = options.Settings with { Revisit = Enum.Parse<Revisit>(OneOf("ask", "never", "auto"), true) } },
+                "--follow-up" => options with { FollowUp = Value() },
                 "--stt" or "--transcribe" => options with { SpeechToText = true },
                 "--captions" => options with { Captions = Value() },
                 "--cookies-from-browser" or "--browser-auth" => options with { CookiesFromBrowser = Value() },
@@ -108,7 +130,7 @@ internal sealed record AppOptions
                 "--list-models" or "--models" => options with { ListModels = true },
                 "--doctor" => options with { Doctor = true },
                 "--demo" => options with { Demo = true },
-                "--snapshot" => options with { Snapshot = OneOf("intake", "watching", "results", "failed") },
+                "--snapshot" => options with { Snapshot = OneOf("intake", "watching", "results", "failed", "settings", "ask", "transcript", "frames", "evidence", "history", "revisit") },
                 "--width" => options with { Width = Number(20, 400) },
                 "--height" => options with { Height = Number(8, 200) },
                 "--time" => options with { Time = Number(0, 3600) },
@@ -116,6 +138,22 @@ internal sealed record AppOptions
                 _ when arg.StartsWith('-') && arg.Length > 1 && !File.Exists(arg) => throw new ArgumentException($"Unknown option {arg}. Try --help."),
                 _ => Add(positional, arg, options)
             };
+        }
+        options.Settings.Validate(options.SpeechToText);
+        if (positional.Count > 0 && positional[0] is "history" or "resume" or "search" or "compare" or "playlist" or "channel")
+        {
+            var job = Enum.Parse<Job>(positional[0], true);
+            positional.RemoveAt(0);
+            options = options with { Job = job };
+            if (job is Job.History or Job.Search)
+                return options with { Other = positional.Count > 0 ? string.Join(' ', positional) : null };
+            if (positional.Count == 0 || job == Job.Compare && positional.Count < 2)
+                throw new ArgumentException($"{job} needs {(job == Job.Compare ? "two videos" : job == Job.Resume ? "a history ID" : "a URL")}.");
+            if (job == Job.Compare)
+            {
+                options = options with { Other = positional[1] };
+                positional.RemoveAt(1);
+            }
         }
         if (positional.Count > 0)
             options = options with { Url = positional[0] };
@@ -142,6 +180,9 @@ internal sealed record AppOptions
           shofli                               open the interactive card: paste a link, ask, GO
           shofli <video> [question...]         watch it right away (the rest of the words are the question)
           dnx Shofli -- <video> [question...]  run it without installing
+          shofli history | search <words> | resume <id> [--follow-up <question>]
+          shofli compare <video1> <video2> [question...]
+          shofli playlist <url> | channel <url> [--latest 1-50]  (default: 5)
 
         <video> is a YouTube link, any video page yt-dlp understands, or a local video file.
 
@@ -153,7 +194,15 @@ internal sealed record AppOptions
               --list-models                list your Copilot models and their reasoning efforts
 
         Eyes (Zakira.Replay):
-              --frames <n>                 baseline frames to extract (default: 24)
+              --quick | --balanced | --deep   12 / 36 (default) / 96 baseline frames
+              --frames <4-120>             override the baseline frame budget
+              --no-smart-frames            disable supplemental transcript/scene captures
+              --transcript-only            skip frames and require a transcript
+              --require-transcript         stop if no usable transcript is recovered
+              --visual-only                skip captions and audio
+              --ocr <auto|on|off>          local text recognition (auto in deep and for visual text questions)
+              --from <m:ss> --to <m:ss>    focus on a window; timestamps stay relative to the video
+              --revisit <ask|never|auto>   extra captures on follow-ups (ask by default)
               --stt                        transcribe locally if captions can't be retrieved (slow, downloads Whisper)
               --captions <langs>           caption preferences, e.g. fr,auto (default: Replay's settings)
               --cookies-from-browser <b>   for age-gated or members-only videos (edge, chrome, firefox)
@@ -162,7 +211,10 @@ internal sealed record AppOptions
               --replay <package>           Zakira.Replay package (default: {DefaultReplay}; env SHOFLI_REPLAY)
 
         Output:
-          -o, --output <path>              also save the report here (.md or .json)
+              --style <style>              classic, technical, executive, study-notes, recipe, meeting
+              --language <code>            report and answers in this language (e.g. ar, he)
+              --no-history                 don't add the result to the local watch library
+          -o, --output <path>              also save the report here (.md, .json or .html)
               --plain                      no animations: progress on stderr, Markdown report on stdout
               --json                       no animations: the result as JSON on stdout
 

@@ -196,7 +196,7 @@ public sealed class ReplayArtifactsTests
         var arguments = runner.AnalyzeArguments(source, "shofli-test");
         Assert.Equal("analyze", arguments[0]);
         Assert.Equal(source.Original, arguments[1]);
-        Assert.Contains("--sheet", arguments);
+        Assert.Equal("0", arguments[arguments.ToList().IndexOf("--frames-per-minute") + 1]);
         Assert.Contains("--stt", arguments);
         Assert.Equal("30", arguments[arguments.ToList().IndexOf("--frames") + 1]);
         Assert.Equal("edge", arguments[arguments.ToList().IndexOf("--cookies-from-browser") + 1]);

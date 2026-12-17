@@ -96,6 +96,12 @@ internal sealed class RgbImage
 
     // Crops to the target aspect ratio (centered) and box-filters down, so a 1280x720
     // thumbnail becomes a crisp 60x34 sprite instead of an aliased point sample.
+    public RgbImage Fit(int width, int height)
+    {
+        var scale = Math.Min((double)width / Width, (double)height / Height);
+        return Cover(Math.Clamp((int)Math.Round(Width * scale), 1, width), Math.Clamp((int)Math.Round(Height * scale), 1, height));
+    }
+
     public RgbImage Cover(int width, int height)
     {
         width = Math.Clamp(width, 1, 4096);

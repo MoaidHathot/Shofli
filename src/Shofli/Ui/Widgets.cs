@@ -130,10 +130,13 @@ internal static class Widgets
         // Scroll horizontally so the cursor stays visible.
         var start = Math.Max(0, field.Cursor - inner + 1);
         var visible = text.Length > start ? text[start..] : "";
+        var rtl = Bidi.RightToLeft(visible);
+        if (rtl) x += Math.Max(0, inner - DisplayText.Width(visible));
         c.Text(x, y, visible, theme.Text, maxWidth: inner);
         if (focused && (time - field.ChangedAt < 0.6 || (int)(time * 2.2) % 2 == 0))
         {
-            var cursorX = x + DisplayText.Width(text[start..Math.Min(text.Length, field.Cursor)]);
+            var prefix = DisplayText.Width(text[start..Math.Min(text.Length, field.Cursor)]);
+            var cursorX = rtl ? Math.Max(box.X + 1, box.Right - 3 - prefix) : x + prefix;
             if (cursorX < box.Right - 1)
             {
                 var under = field.Cursor < text.Length ? text[field.Cursor] : ' ';

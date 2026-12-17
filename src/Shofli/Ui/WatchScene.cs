@@ -95,7 +95,7 @@ internal static class WatchScene
         Overall(c, new Rect(card.X + 4, progressRow, card.Width - 8, 1), watch, theme, time, paper);
         IntakeScene.Breadcrumb(c, card, theme, paper, 1, ctx.Version);
         Widgets.Footer(c, card.X + 2, Math.Min(c.Height - 1, card.Bottom + 1), card.Width - 4, theme,
-            [("Esc", "stop watching"), ("Space", ctx.State.Paused ? "resume" : "pause"), ("T", "theme"), ("Ctrl+C", "quit")],
+            [("Esc", "stop watching"), ("D", "evidence"), ("Space", ctx.State.Paused ? "resume" : "pause"), ("T", "theme"), ("Ctrl+C", "quit")],
             watch.Error is not null ? "NO SIGNAL" : "WATCHING", watch.Error is not null ? theme.Danger : theme.Primary);
     }
 
@@ -255,8 +255,9 @@ internal static class WatchScene
             return;
         c.Text(area.X, area.Y, "F R A M E S", theme.Muted);
         var count = watch.Frames.Count;
-        c.Text(area.X + 13, area.Y, count == 0 ? "nothing yet - patience, popcorn" : $"{count} so far", count == 0 ? theme.Muted : theme.Text,
-            CellStyle.Italic);
+        var status = watch.Coverage is { } stats ? stats.Line : count == 0 ? "nothing yet - patience, popcorn" : $"{watch.FrameCount} so far";
+        c.Hotspots.Add(new Hotspot(new Rect(area.X, area.Y, area.Width, 1), "evidence"));
+        c.Text(area.X + 13, area.Y, status, count == 0 ? theme.Muted : theme.Text, CellStyle.Italic, maxWidth: area.Width - 13);
         var thumbWidth = Math.Max(8, Math.Min(16, (area.Height - 2) * 32 / 9));
         var thumbHeight = Math.Max(2, area.Height - 3);
         thumbWidth = Math.Max(8, (int)Math.Round(thumbHeight * 32 / 9.0));
@@ -292,7 +293,7 @@ internal static class WatchScene
     {
         if (area.Height < 2)
             return;
-        c.Text(area.X, area.Y, "A C T I V I T Y", theme.Muted);
+        c.Text(area.X, area.Y, watch.QueueLabel ?? "A C T I V I T Y", theme.Muted, maxWidth: area.Width);
         var lines = watch.Agent.Select(line => (line, agent: true))
             .Concat(watch.Log.Select(line => (line, agent: false)))
             .Concat(watch.Notices.Select(line => (line, agent: false)))
