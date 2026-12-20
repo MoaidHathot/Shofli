@@ -101,7 +101,11 @@ public sealed class VerdictTests
         Assert.Equal(1, writer.Stats.ImagesSent);
         Assert.Same(avatar, Assert.Single(moved.Images, i => i.Y < 8).Image);
         Assert.Contains("Inside the hull", moved.ToPlainText());
-        Assert.NotSame(avatar, Assert.Single(Render(13.02).Images, i => i.Y < 8).Image);
+        Assert.Same(avatar, Assert.Single(Render(13.10).Images, i => i.Y < 8).Image);
+        Assert.Equal(0, writer.Stats.ImagesSent);
+        Assert.Same(avatar, Assert.Single(Render(13.15, next: true).Images, i => i.Y < 8).Image);
+        Assert.Equal(1, writer.Stats.ImagesSent);
+        Assert.NotSame(avatar, Assert.Single(Render(13.41).Images, i => i.Y < 8).Image);
         Assert.Equal(1, writer.Stats.ImagesSent);
     }
 

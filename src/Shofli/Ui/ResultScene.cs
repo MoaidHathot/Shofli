@@ -352,7 +352,7 @@ internal static class ResultScene
         if (frame.Height > 0)
         {
             // Moments slide in from the side when the selection changes.
-            var slide = ctx.Snapshot ? 1 : Math.Clamp((ctx.Time - state.MomentChangedAt) / 0.25, 0, 1);
+            var slide = ctx.MomentSlide;
             if (moment.Image is { } image && (since > 1.6 || ctx.Snapshot))
             {
                 if (slide < 1 && !ctx.NativeImages)

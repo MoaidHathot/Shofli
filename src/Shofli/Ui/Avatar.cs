@@ -75,11 +75,10 @@ internal sealed class Avatar
         bool moving = ctx.Time - MoodSince < ShadesDuration || (float)ctx.Time % TossPeriod < TossDuration;
         int fps = ctx.Snapshot ? 0 : Math.Clamp(PortraitPixelsPerSecond / (width * height), 1, moving ? 12 : 4);
         var pose = (fps, (long)(ctx.Time * fps));
-        // Let the newly selected still go first. An incidental animation tick can
-        // wait one turn instead of putting a second bitmap in front of navigation.
-        bool navigating = !ctx.Snapshot && ctx.State.MomentChangedAt > 0 && ctx.State.MomentChangedAt == ctx.Time;
+        // Reserve the wire for new stills while the user scrubs the moment strip.
+        // Resume at the current pose, without replaying missed animation ticks.
         if (portrait is null || portrait.Width != width || portrait.Height != height ||
-            portraitSource != (ctx.Theme, Screen) || (!navigating && lastPose != pose))
+            portraitSource != (ctx.Theme, Screen) || (ctx.MomentSlide >= 1 && lastPose != pose))
         {
             // A cell-backed sketch is padded to whole 2x4 groups. Use the real raster
             // dimensions for the composition and discard just the padding on capture.

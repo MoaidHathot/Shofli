@@ -19,6 +19,8 @@ internal sealed class SceneContext
     public bool Mouse { get; set; } = true;
 
     public Rgb Paper => Theme.Panel;
+    public double MomentSlide => Snapshot || State.MomentChangedAt <= 0
+        ? 1 : Math.Clamp((Time - State.MomentChangedAt) / .25, 0, 1);
 
     // Fit the source aspect in character cells. Blocks have 2x4 samples per cell;
     // Sixel uses the actual pixel size reported by the terminal (or --cell-size).
