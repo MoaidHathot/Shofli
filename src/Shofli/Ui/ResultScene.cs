@@ -5,8 +5,6 @@ namespace Shofli.Ui;
 
 internal static class ResultScene
 {
-    private static (WatchResult Result, int Width, string Theme, List<StyledLine> Lines)? cache;
-
     public static void Render(Canvas c, SceneContext ctx)
     {
         var theme = ctx.Theme;
@@ -56,7 +54,7 @@ internal static class ResultScene
             TextPanel(c, ctx, body, result, since, tabs: true);
         if (result.Stats is { } stats && roomy)
         {
-            c.Text(x, card.Bottom - 3, $"[D] Evidence  {stats.Line}", theme.Primary, maxWidth: inner);
+            c.Text(x, card.Bottom - 3, $"[D] Evidence  {Widgets.Chrome(c, stats.Line)}", theme.Primary, maxWidth: inner);
             c.Hotspots.Add(new Hotspot(new Rect(x, card.Bottom - 3, inner, 1), "evidence"));
         }
         else if (result.ReportPath is { } report && roomy)
@@ -85,6 +83,7 @@ internal static class ResultScene
         var paper = ctx.Paper;
         var x = area.X;
         var verdict = DisplayText.Sanitize(result.Verdict);
+        var quote = c.Ascii ? $"\"{verdict}\"" : $"\u201C{verdict}\u201D";
         var video = result.Video;
         var saved = result.Settings.End(video.DurationSeconds) - (result.Settings.From ?? 0) is { } duration && duration > result.Elapsed.TotalSeconds + 30
             ? $"saved you {Time.Stamp(duration - result.Elapsed.TotalSeconds)} of watching" : null;
@@ -96,7 +95,7 @@ internal static class ResultScene
             c.Text(x + 18, area.Y, $"{result.Rating:0.#}/10", theme.Warning, CellStyle.Bold);
             if (saved is not null && x + 26 + saved.Length + 2 < area.Right)
                 Widgets.Badge(c, x + 26, area.Y, saved, theme.Success, paper, 0.14);
-            var short_ = DisplayText.Wrap($"\u201C{verdict}\u201D", area.Width);
+            var short_ = DisplayText.Wrap(quote, area.Width);
             for (var i = 0; i < Math.Min(area.Height - 1, short_.Count); i++)
                 c.Text(x, area.Y + 1 + i, short_[i], theme.Text, CellStyle.Bold | CellStyle.Italic, maxWidth: area.Width);
             return;
@@ -114,15 +113,15 @@ internal static class ResultScene
         c.Text(x + 11, area.Y + 6, $"{result.Rating:0.#}/10", theme.Warning, CellStyle.Bold);
         var quoteX = x + titleWidth + 4;
         var quoteWidth = Math.Min(100, area.Right - quoteX);
-        var lines = DisplayText.Wrap($"\u201C{verdict}\u201D", Math.Max(10, quoteWidth));
-        var shown = (int)Math.Clamp((since - 0.3) * 70, 0, verdict.Length + 2);
-        var used = 0;
+        var lines = DisplayText.Wrap(quote, Math.Max(10, quoteWidth));
+        var remaining = ctx.Snapshot ? int.MaxValue : (int)Math.Max(0, (since - 0.3) * 70);
         for (var i = 0; i < Math.Min(lines.Count, 4); i++)
         {
             var line = lines[i];
-            var visible = Math.Clamp(shown - used, 0, line.Length);
-            c.Text(quoteX, area.Y + 1 + i, line[..visible], theme.Text, CellStyle.Bold | CellStyle.Italic, maxWidth: quoteWidth);
-            used += line.Length + 1;
+            if (remaining <= 0) break;
+            var visible = remaining >= 2 * line.Length ? line : DisplayText.Prefix(line, remaining);
+            c.Text(quoteX, area.Y + 1 + i, visible, theme.Text, CellStyle.Bold | CellStyle.Italic, maxWidth: quoteWidth);
+            remaining -= DisplayText.Width(line) + 1;
         }
         if (saved is not null && quoteWidth >= saved.Length + 2)
             Widgets.Badge(c, quoteX, area.Y + 6, saved, theme.Success, paper, 0.14);
@@ -131,7 +130,7 @@ internal static class ResultScene
         var meta = new List<string> { video.Title ?? result.Source.DisplayName };
         if (video.Channel is { } channel) meta.Add(channel);
         if (video.DurationSeconds is { } length) meta.Add(Time.Stamp(length));
-        var metaLine = DisplayText.Truncate(string.Join(c.Ascii ? " | " : "  ·  ", meta), area.Right - x);
+        var metaLine = DisplayText.Truncate(string.Join(c.Ascii ? " | " : "  ·  ", meta), area.Right - x, c.Ascii);
         c.Text(x, area.Y + 8, metaLine, theme.Muted, maxWidth: area.Right - x);
         var engine = $"watched in {Time.Elapsed(result.Elapsed)} by {result.Model} ({result.ReasoningEffort})";
         if (area.Height >= 10)
@@ -156,10 +155,13 @@ internal static class ResultScene
         if (area.Right - x >= 15) c.Text(x + 1, area.Y, "Tab switches", theme.Muted, CellStyle.Italic);
     }
 
-    private static List<StyledLine> Content(WatchResult result, int width, Theme theme)
+    private static List<StyledLine> Content(WatchView watch, int width, Theme theme)
     {
-        if (cache is { } hit && ReferenceEquals(hit.Result, result) && hit.Width == width && hit.Theme == theme.Name)
+        // The first frame of a theme blend already has its destination name,
+        // but not its colors. Cache the actual palette and only for this watch.
+        if (watch.ReportLines is { } hit && hit.Width == width && hit.Theme == theme)
             return hit.Lines;
+        var result = watch.Result!;
         Func<double, string>? Link = result.Sources.Count > 0 ? null : seconds => result.Source.DeepLink(seconds, result.Video.WebpageUrl);
         var lines = new List<StyledLine>();
         void Header(string text, Rgb color)
@@ -199,7 +201,7 @@ internal static class ResultScene
             Header("FOLLOW UP", theme.Secondary);
             lines.AddRange(Markdown.Layout($"> {turn.Question}\n{turn.Answer}", width, theme, Link));
         }
-        cache = (result, width, theme.Name, lines);
+        watch.ReportLines = (width, theme, lines);
         return lines;
     }
 
@@ -214,7 +216,7 @@ internal static class ResultScene
         if (tabs)
             Tabs(c, ctx, area, moments: false);
         var inner = area.Inset(2, 1);
-        var lines = Content(result, inner.Width - 1, theme);
+        var lines = Content(state.Watch!, inner.Width - 1, theme);
         var maxScroll = Math.Max(0, lines.Count - inner.Height);
         if (state.TextSize != (inner.Width, inner.Height) && state.MaxScroll > 0)
             state.Scroll = (int)Math.Round((double)state.Scroll / state.MaxScroll * maxScroll);
@@ -227,7 +229,7 @@ internal static class ResultScene
         for (var row = 0; row < inner.Height && row + state.Scroll < lines.Count; row++)
         {
             var line = lines[row + state.Scroll];
-            var length = line.Spans.Sum(span => span.Text.Length);
+            var length = line.Columns;
             if (budget <= 0)
                 break;
             if (length > budget)
@@ -237,11 +239,15 @@ internal static class ResultScene
                 foreach (var span in line.Spans)
                 {
                     if (left <= 0) break;
-                    partial.Add(span.Text.Length <= left ? span : span with { Text = span.Text[..left] });
-                    left -= span.Text.Length;
+                    int columns = DisplayText.Width(span.Text);
+                    partial.Add(columns <= left ? span : span with { Text = DisplayText.Prefix(span.Text, left) });
+                    left -= columns;
                 }
-                new StyledLine(partial, line.Indent).Draw(c, inner.X, inner.Y + row, inner.Width - 1);
-                c.Set(inner.X + line.Indent + Math.Min(budget, inner.Width - 2), inner.Y + row, c.Ascii ? '_' : '▌', theme.Primary);
+                var visible = new StyledLine(partial, line.Indent);
+                visible.Draw(c, inner.X, inner.Y + row, inner.Width - 1);
+                var rtl = partial.FirstOrDefault(s => s.Text.Any(char.IsLetter)).Text is { } first && Bidi.RightToLeft(first);
+                var after = Math.Min(line.Indent + visible.Columns, inner.Width - 2);
+                c.Set(rtl ? inner.Right - 2 - after : inner.X + after, inner.Y + row, c.Ascii ? '_' : '▌', theme.Primary);
                 break;
             }
             line.Draw(c, inner.X, inner.Y + row, inner.Width - 1);
@@ -346,7 +352,7 @@ internal static class ResultScene
                 if (slide < 1 && !ctx.NativeImages)
                 {
                     var offset = (int)((1 - Transitions.Ease(slide)) * frame.Width * 0.3);
-                    Imaging.BlockImage.Draw(c, frame with { X = frame.X + offset, Width = frame.Width - offset }, image, paper);
+                    BlockImage.Draw(c, frame with { X = frame.X + offset, Width = frame.Width - offset }, image, paper);
                 }
                 else
                     ctx.Image(c, frame, image);

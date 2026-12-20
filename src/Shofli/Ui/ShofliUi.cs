@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli.Ui;
@@ -10,6 +9,7 @@ internal interface IWatchService
 {
     bool IsDemo { get; }
     IAnalyst Analyst(string model, string effort) => throw new InvalidOperationException("The demo uses scripted answers.");
+    ReplayRunner Replay(ReplayOptions options) => new(options);
     IWatchPipeline Create(WatchRequest request, string model, string effort);
     Task<IReadOnlyList<ModelInfo>> ModelsAsync(CancellationToken cancellationToken);
 }
@@ -26,7 +26,7 @@ internal sealed record UiOptions(string Version)
     public AppOptions Parameters { get; init; } = new();
 }
 
-internal sealed partial class ShofliUi
+internal sealed partial class ShofliUi : IAsyncDisposable
 {
     private readonly UiOptions options;
     private readonly IWatchService service;
@@ -38,14 +38,38 @@ internal sealed partial class ShofliUi
     private readonly Confetti confetti = new();
     private readonly SceneContext context;
     private Channel<WatchEvent>? channel;
-    private CancellationTokenSource? watchCancellation;
-    private readonly List<Task> background = [];
+    private UiOperation? watchOperation;
+    private readonly List<Task> pending = [];
     private Transition? transition;
     private Canvas? lastCanvas;
+    private Canvas? screenBuffer, transitionFrom, transitionTo;
     private Task<IReadOnlyList<ModelInfo>>? models;
     private string? pendingOutput;
     private double startAt = -1;
     private bool ascii;
+    private char Separator => ascii ? '.' : '·';
+    private CancellationTokenSource? scope;
+    private CancellationToken lifetime;
+
+    // The owner retires operations synchronously. Their producers can finish
+    // asynchronously, but cannot publish into a new watch or question.
+    private sealed class UiOperation(CancellationToken lifetime, string? draft = null)
+    {
+        public CancellationTokenSource Source { get; } = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        public string? Draft { get; } = draft;
+        public Task Completion { get; set; } = Task.CompletedTask;
+
+        public async Task StopAsync()
+        {
+            try
+            {
+                await Source.CancelAsync();
+                await Completion;
+            }
+            catch (OperationCanceledException) when (Source.IsCancellationRequested) { }
+            finally { Source.Dispose(); }
+        }
+    }
 
     private sealed record Transition(Screen From, Screen To, double Start, double Duration, bool Curtains)
     {
@@ -58,6 +82,8 @@ internal sealed partial class ShofliUi
         this.service = service;
         state.ThemeIndex = options.Theme;
         state.Options = options.Parameters;
+        ascii = options.Display.Ascii;
+        state.Paused = options.Display.NoMotion;
         state.Model = options.Model;
         state.Effort = options.Effort;
         state.Url.Set(options.Url);
@@ -70,29 +96,39 @@ internal sealed partial class ShofliUi
     }
 
     public WatchResult? Result => state.Watch?.Result;
+    public Theme SelectedTheme => Palettes.All[state.ThemeIndex];
 
-    public async Task<int> RunAsync(TerminalSession session, TerminalCapabilities capabilities, CancellationToken cancellationToken)
+    public async Task<int> RunAsync(Terminal terminal, CancellationToken cancellationToken)
     {
-        ascii = capabilities.Ascii;
-        var clock = Stopwatch.StartNew();
-        var reports = new TerminalReports();
-        var input = new TerminalInput(reports);
-        var writer = new AnsiWriter(capabilities.Colors, capabilities.Hyperlinks, capabilities.SynchronizedUpdates);
-        var display = options.Display;
-        var imageQueries = !capabilities.Ascii && display.Image != "blocks";
-        var reportRevision = -1;
-        if (imageQueries)
+        using var wait = new FrameWait();
+        try { return await RunLoopAsync(terminal, wait, cancellationToken); }
+        finally { await DisposeAsync(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lock (updates) wake = null;
+        CancelWork();
+        StopWatching();
+        if (scope is not null) pending.Add(scope.CancelAsync());
+        if (models is not null) pending.Add(models);
+        if (loading is not null) pending.Add(loading);
+        try
         {
-            input.ExpectReports(0.35);
-            Console.Write(TerminalReports.Query);
+            if (pending.Count != 0) await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10));
         }
-        var previousSize = (Width: 0, Height: 0);
-        var pacer = new FramePacer(display.Fps);
-        var native = false;
-        var dirty = true;
-        state.Paused = capabilities.ReducedMotion;
+        catch (TimeoutException) { }
+        catch (OperationCanceledException) { }
+        finally { scope?.Dispose(); scope = null; }
+    }
+
+    internal void Start(CancellationToken cancellationToken, Action? notify = null)
+    {
+        wake = notify;
+        scope = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        lifetime = scope.Token;
         state.Time = 2;
-        models = LoadModelsAsync(cancellationToken);
+        models = LoadModelsAsync(lifetime);
         startupQuestion = state.Options.FollowUp;
         if (state.Options.Job is Job.History or Job.Search or Job.Resume)
         {
@@ -113,98 +149,122 @@ internal sealed partial class ShofliUi
             StartWatching(source, NullIfEmpty(options.Question), animate: false);
         else
             state.Go(Screen.Intake);
+    }
+
+    // The owner always applies queued work before input, then drains the watch
+    // events and UI deadlines. Elapsed time advances even if animation is off.
+    internal bool BeginTurn(double elapsed)
+    {
+        state.Time = 2 + elapsed;
+        bool dirty = false;
+        while (updates.TryDequeue(out var update)) { update(); dirty = true; }
+        pending.RemoveAll(static t => t.IsCompleted);
+        if (loading is { IsCompleted: true } loaded)
+        {
+            still = loaded.IsCompletedSuccessfully ? loaded.Result : null;
+            loading = null;
+            dirty = true;
+        }
+        return dirty;
+    }
+
+    internal bool EndTurn()
+    {
+        if (state.Quit || lifetime.IsCancellationRequested) return false;
+        bool dirty = state.ExpireMessages();
+        while (channel is not null && channel.Reader.TryRead(out var watchEvent))
+        {
+            OnWatchEvent(watchEvent);
+            dirty = true;
+        }
+        if (startAt > 0 && state.Time >= startAt)
+        {
+            startAt = -1;
+            if (VideoSource.TryParse(state.Url.Text, out var chosen, out _))
+                StartWatching(chosen, NullIfEmpty(state.Question.Text), animate: true);
+            dirty = true;
+        }
+        if (models is { IsCompleted: true } loadedModels)
+        {
+            models = null;
+            if (loadedModels.IsCompletedSuccessfully && loadedModels.Result.Count > 0)
+            {
+                state.Models = [.. loadedModels.Result.Select(m => new ModelChoice(m.Id, m.Name, m.Efforts))];
+                dirty = true;
+            }
+        }
+        return dirty;
+    }
+
+    internal void InvalidateTargets()
+    {
+        lastCanvas = null;
+        presentedPermission = null;
+        state.HoverId = null;
+    }
+
+    internal void Presented(Canvas canvas)
+    {
+        presentedPermission = panel == Panel.Revisit && permission != null && ReferenceEquals(lastCanvas, canvas) &&
+            canvas.Hotspots.Exists(h => h.Id == "yes" && !h.Area.IsEmpty)
+            ? permission : null;
+    }
+
+    private async Task<int> RunLoopAsync(Terminal terminal, FrameWait wait, CancellationToken cancellationToken)
+    {
+        ascii = terminal.Capabilities.Ascii;
+        state.Paused = terminal.Capabilities.ReducedMotion;
+        var clock = Stopwatch.StartNew();
+        var display = options.Display;
+        var pacer = new FramePacer(display.Fps);
+        var dirty = true;
+        Start(cancellationToken, wait.Wake);
+        var applied = state.Options;
 
         while (!state.Quit && !cancellationToken.IsCancellationRequested)
         {
             var now = clock.Elapsed.TotalSeconds;
-            state.Time = 2 + now;
-            while (updates.TryDequeue(out var update)) { update(); dirty = true; }
-            if (loading is { IsCompleted: true } loaded)
-            {
-                still = loaded.IsCompletedSuccessfully ? loaded.Result : null;
-                loading = null;
-                dirty = true;
-            }
-            input.Pump(now);
-            while (input.TryRead(out var received))
+            dirty |= BeginTurn(now);
+            var previousSize = terminal.Size;
+            dirty |= terminal.Poll(now);
+            if (previousSize != terminal.Size) InvalidateTargets();
+            while (!state.Quit && !cancellationToken.IsCancellationRequested && terminal.Input.TryRead(out var received))
             {
                 Handle(received);
                 dirty = true;
             }
-            while (channel is not null && channel.Reader.TryRead(out var watchEvent))
+            if (state.Quit || cancellationToken.IsCancellationRequested) break;
+            dirty |= EndTurn();
+            if (!ReferenceEquals(applied, state.Options))
             {
-                OnWatchEvent(watchEvent);
-                dirty = true;
-            }
-            if (startAt > 0 && state.Time >= startAt)
-            {
-                startAt = -1;
-                if (VideoSource.TryParse(state.Url.Text, out var chosen, out _))
-                    StartWatching(chosen, NullIfEmpty(state.Question.Text), animate: true);
-                dirty = true;
-            }
-            if (display != state.Options.Display)
-            {
-                if (display.NoMouse != state.Options.NoMouse)
-                    Console.Write(state.Options.NoMouse ? TerminalSession.InputOff + TerminalSession.PasteOnly : TerminalSession.InputOn);
-                display = state.Options.Display;
-                pacer = new FramePacer(display.Fps);
-                imageQueries = !ascii && display.Image != "blocks";
-                reportRevision = -1;
-                writer = new AnsiWriter(TerminalCapabilities.Detect(display).Colors, capabilities.Hyperlinks, capabilities.SynchronizedUpdates);
-                if (imageQueries) { input.ExpectReports(now + 0.35); Console.Write(TerminalReports.Query); }
-                dirty = true;
-            }
-            if (reports.Revision != reportRevision)
-            {
-                reportRevision = reports.Revision;
-                native = reports.UseSixel(display, ascii);
-                context.ImagePixels = writer.ImagePixels = reports.ImagePixels(display);
-                writer.SixelDisplayMode = reports.SixelDisplayMode;
-                dirty = true;
-            }
-            var size = TerminalSession.Size();
-            if (size != previousSize)
-            {
-                if (imageQueries && previousSize.Width != 0)
+                applied = state.Options;
+                var next = applied.Display;
+                if (display != next)
                 {
-                    input.ExpectReports(now + 0.35);
-                    reports.ExpectSizeReply();
-                    native = reports.UseSixel(display, ascii);
-                    Console.Write(TerminalReports.SizeQuery);
+                    if (display.Fps != next.Fps) pacer = new FramePacer(next.Fps);
+                    display = next;
+                    dirty |= terminal.Reconfigure(display, now);
+                    ascii = terminal.Capabilities.Ascii;
+                    context.Mouse = !display.NoMouse;
                 }
-                previousSize = size;
-                dirty = true;
             }
-            state.ExpireNotice();
-            if (state.Models.Count == 0 && models is { IsCompletedSuccessfully: true } && models.Result.Count > 0)
-                state.Models = [.. models.Result.Select(m => new ModelChoice(m.Id, m.Name, m.Efforts))];
-            var animating = state.MotionActive || transition is not null || confetti.Active(state.Time) || Busy;
+            var size = terminal.Size;
+            var animating = state.MotionActive || !state.Paused && (transition is not null || confetti.Active(state.Time) || Busy);
             if (dirty || (animating && pacer.IsDue(now)))
             {
-                var canvas = Render(size.Width, size.Height, native, snapshot: false);
-                var update = writer.Render(canvas);
-                if (writer.EmittedNativeImage)
-                    session.RestoreSixelMode = writer.RestoreSixelMode;
+                var canvas = Render(size.Width, size.Height, terminal.ActiveImageProtocol, snapshot: false, terminal.Writer.ImagePixels);
+                terminal.Present(canvas);
+                Presented(canvas);
                 if (pendingOutput is not null)
                 {
-                    update += pendingOutput;
+                    Console.Write(pendingOutput);
                     pendingOutput = null;
                 }
-                if (update.Length > 0)
-                    Console.Write(update);
                 dirty = false;
                 pacer.Presented(clock.Elapsed.TotalSeconds);
             }
-            await Task.Delay(pacer.PollDelay(clock.Elapsed.TotalSeconds, animating), cancellationToken);
+            await wait.WaitAsync(pacer, clock.Elapsed.TotalSeconds, animating, cancellationToken);
         }
-        CancelWork();
-        if (pending is not null)
-        {
-            try { await pending.WaitAsync(TimeSpan.FromSeconds(10)); }
-            catch (TimeoutException) { }
-        }
-        await StopWatchingAsync();
         return cancellationToken.IsCancellationRequested ? 130 : 0;
     }
 
@@ -247,7 +307,7 @@ internal sealed partial class ShofliUi
         }
         state.Go(screen);
         SnapshotStudio(options.Parameters.Snapshot);
-        var canvas = Render(width, height, native: false, snapshot: true);
+        var canvas = Render(width, height, protocol: null, snapshot: true);
         return new AnsiWriter(colors).Snapshot(canvas);
     }
 
@@ -263,13 +323,23 @@ internal sealed partial class ShofliUi
         }
     }
 
-    private Canvas Render(int width, int height, bool native, bool snapshot)
+    internal Canvas Render(int width, int height, ImageProtocol? protocol, bool snapshot, CellPixels? imagePixels = null)
     {
+        if (ascii) protocol = null;
+        context.ImagePixels = imagePixels ?? new CellPixels(10, 20);
         var theme = state.Palette(snapshot);
         context.Theme = theme;
         context.Time = state.Time;
         context.Snapshot = snapshot || state.Paused;
-        var canvas = new Canvas(width, height) { Ascii = ascii };
+        Canvas Acquire(ref Canvas? buffer)
+        {
+            if (buffer?.Width != width || buffer.Height != height)
+                buffer = new Canvas(width, height) { TextTransform = Bidi.ForTerminal, AsciiDecorationsOnly = true };
+            buffer.Ascii = ascii;
+            buffer.NativeImages = false;
+            return buffer;
+        }
+        var canvas = Acquire(ref screenBuffer);
         if (width < 32 || height < 16)
         {
             // Minimized or mid-resize: keep the session alive and discard stale hit targets.
@@ -289,9 +359,10 @@ internal sealed partial class ShofliUi
             }
             if (progress < 1)
             {
-                context.NativeImages = false;
-                var from = new Canvas(width, height) { Ascii = ascii };
-                var to = new Canvas(width, height) { Ascii = ascii };
+                context.Protocol = null;
+                canvas.Clear(theme.Background);
+                var from = Acquire(ref transitionFrom);
+                var to = Acquire(ref transitionTo);
                 RenderScreen(from, t.From);
                 RenderScreen(to, t.To);
                 if (t.Curtains)
@@ -303,14 +374,14 @@ internal sealed partial class ShofliUi
             }
             transition = null;
         }
-        context.NativeImages = native && !state.Help && panel == Panel.Closed;
+        context.Protocol = !state.Help && panel == Panel.Closed ? protocol : null;
         RenderScreen(canvas, state.Screen);
         if (state.Screen != Screen.Intake && panel == Panel.Closed && state.Notice is { } notice)
             Toast(canvas, theme, notice);
         lastCanvas = canvas;
         if (state.Help)
             Help(canvas, theme);
-        if (panel != Panel.Closed) StudioRender(canvas, theme, native);
+        if (panel != Panel.Closed) StudioRender(canvas, theme, protocol);
         return canvas;
     }
 
@@ -330,6 +401,7 @@ internal sealed partial class ShofliUi
     {
         var width = Math.Min(c.Width - 4, DisplayText.Width(text) + 4);
         var area = new Rect(c.Width - width - 2, Math.Max(0, c.Height - 5), width, 3);
+        c.Occlude(area);
         c.Box(area, theme.Warning, Rgb.Lerp(theme.Surface, theme.Background, 0.2));
         c.Text(area.X + 2, area.Y + 1, text, theme.Text, maxWidth: width - 4);
     }
@@ -369,15 +441,17 @@ internal sealed partial class ShofliUi
             c.Text(area.X + 3, area.Y + 2 + i, lines[i].Key, theme.Accent, CellStyle.Bold, maxWidth: 24);
             c.Text(area.X + 28, area.Y + 2 + i, lines[i].Text, theme.Text, maxWidth: width - 31);
         }
-        c.Text(area.X + 3, area.Bottom - 2, $"Model {state.Model} · reasoning {state.Effort} · Zakira.Replay + Copilot SDK",
+        c.Text(area.X + 3, area.Bottom - 2, $"Model {state.Model} {Separator} reasoning {state.Effort} {Separator} Zakira.Replay + Copilot SDK",
             theme.Muted, CellStyle.Italic, maxWidth: width - 6);
     }
 
-    private void Handle(InputEvent input)
+    internal void Handle(InputEvent input)
     {
+        if (state.Quit || lifetime.IsCancellationRequested || input is KeyInput { Kind: KeyEventKind.Release }) return;
         if (input is KeyInput { Key: ConsoleKey.C, Control: true })
         {
             state.Quit = true;
+            CancelWork();
             return;
         }
         if (panel != Panel.Closed) { StudioInput(input); return; }
@@ -399,7 +473,7 @@ internal sealed partial class ShofliUi
                 if (state.Screen != Screen.Watching && startAt < 0)
                 {
                     if (key.Key == ConsoleKey.F5) { Open(Panel.Settings); return; }
-                    if (key.Key == ConsoleKey.F6) { ChangeMode(1); state.Say($"{state.Options.Settings.Mode} · next watch"); return; }
+                    if (key.Key == ConsoleKey.F6) { ChangeMode(1); state.Say($"{state.Options.Settings.Mode} {Separator} next watch"); return; }
                     if (key.Key == ConsoleKey.F7) { Open(Panel.History); return; }
                     if (key.Key == ConsoleKey.F8) { Open(Panel.Actions); return; }
                 }
@@ -457,11 +531,11 @@ internal sealed partial class ShofliUi
             case (Screen.Results or Screen.Watching, "evidence"): Open(Panel.Evidence); break;
             case (Screen.Intake, "url"):
                 state.Focus = 0;
-                state.Url.MoveTo(index + Math.Max(0, mouse.X - ColumnOfField(id)));
+                state.UrlEditor.PlaceCursor(mouse.X);
                 break;
             case (Screen.Intake, "question"):
                 state.Focus = 1;
-                state.Question.MoveTo(index + Math.Max(0, mouse.X - ColumnOfField(id)));
+                state.QuestionEditor.PlaceCursor(mouse.X);
                 break;
             case (Screen.Intake, "go"):
                 state.Focus = 2;
@@ -492,12 +566,6 @@ internal sealed partial class ShofliUi
                 state.MomentsFocused = true;
                 break;
         }
-    }
-
-    private int ColumnOfField(string id)
-    {
-        var spot = lastCanvas!.Hotspots.LastOrDefault(h => h.Id == id);
-        return spot.Area.X + 2;
     }
 
     private void Paste(string text)
@@ -603,7 +671,8 @@ internal sealed partial class ShofliUi
         switch (key.Key)
         {
             case ConsoleKey.Escape:
-                _ = StopWatchingAsync();
+                StopWatching();
+                transition = null;
                 state.Go(Screen.Intake);
                 state.Focus = 2;
                 state.Say("Stopped watching. Your link is still here.");
@@ -711,7 +780,7 @@ internal sealed partial class ShofliUi
 
     private void Restart(bool clear)
     {
-        _ = StopWatchingAsync();
+        StopWatching();
         if (clear)
         {
             state.Url.Set("");
@@ -750,7 +819,7 @@ internal sealed partial class ShofliUi
 
     private void StartWatching(VideoSource source, string? question, bool animate)
     {
-        _ = StopWatchingAsync();
+        StopWatching();
         var request = ShofliApp.Request(state.Options, source, question);
         sourceIndex = 0;
         state.Watch = new WatchView { Source = source, Question = question, StartedAt = state.Time };
@@ -758,30 +827,21 @@ internal sealed partial class ShofliUi
         state.Scroll = 0;
         var events = Channel.CreateUnbounded<WatchEvent>(new UnboundedChannelOptions { SingleReader = true });
         channel = events;
-        var cancellation = new CancellationTokenSource();
-        watchCancellation = cancellation;
+        var operation = watchOperation = new UiOperation(lifetime);
+        var token = operation.Source.Token;
         var pipeline = ShofliApp.Pipeline(service, request, state.Model, state.Effort);
-        background.Add(Task.Run(() => pipeline.RunAsync(events.Writer, cancellation.Token)));
+        operation.Completion = Task.Run(() => pipeline.RunAsync(events.Writer, token));
         if (animate)
             transition = new Transition(state.Screen, Screen.Watching, state.Time, 0.75, false);
         state.Go(Screen.Watching);
     }
 
-    private async Task StopWatchingAsync()
+    private void StopWatching()
     {
         channel = null;
-        if (watchCancellation is { } cancellation)
-        {
-            watchCancellation = null;
-            await cancellation.CancelAsync();
-        }
-        var pending = background.ToArray();
-        background.Clear();
-        try
-        {
-            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        if (watchOperation is not { } old) return;
+        watchOperation = null;
+        pending.Add(old.StopAsync());
     }
 
     private void OnWatchEvent(WatchEvent watchEvent)
@@ -791,7 +851,7 @@ internal sealed partial class ShofliUi
             return;
         if (watchEvent is QueueEvent item)
         {
-            state.Watch = new WatchView { Source = item.Source, StartedAt = state.Time, Question = watch.Question, QueueLabel = $"{item.Label} · {item.Index}/{item.Total}" };
+            state.Watch = new WatchView { Source = item.Source, StartedAt = state.Time, Question = watch.Question, QueueLabel = $"{item.Label} {Separator} {item.Index}/{item.Total}" };
             return;
         }
         watch.Apply(watchEvent, state.Time);

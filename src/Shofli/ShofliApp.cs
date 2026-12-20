@@ -2,7 +2,6 @@ using System.Reflection;
 using System.Text;
 using System.Threading.Channels;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Ui;
 using Shofli.Watching;
 
@@ -55,9 +54,9 @@ internal static partial class ShofliApp
                 return await ListModelsAsync(host, cancellation.Token);
             IWatchService service = options.Demo ? new DemoWatchService() : new RealWatchService(host, web);
             var capabilities = TerminalCapabilities.Detect(options.Display);
-            if (!capabilities.Interactive || options.Plain || options.Json)
+            if (!capabilities.Interactive || capabilities.Colors == ColorMode.None || options.Plain || options.Json)
                 return await RunPlainAsync(options, service, cancellation.Token);
-            return await RunInteractiveAsync(options, service, capabilities, cancellation.Token);
+            return await RunInteractiveAsync(options, service, cancellation.Token);
         }
         catch (OperationCanceledException)
         {
@@ -74,7 +73,7 @@ internal static partial class ShofliApp
         }
     }
 
-    private static async Task<int> RunInteractiveAsync(AppOptions options, IWatchService service, TerminalCapabilities capabilities,
+    private static async Task<int> RunInteractiveAsync(AppOptions options, IWatchService service,
         CancellationToken cancellationToken)
     {
         // A bare --demo opens the card pre-filled, so the whole show can be clicked through.
@@ -85,19 +84,19 @@ internal static partial class ShofliApp
             Question = prefilled ? options.Question ?? "Why does popcorn pop instead of just burning?" : options.Question,
             Model = options.Model,
             Effort = options.Effort,
-            Theme = Math.Max(0, Theme.IndexOf(options.Theme)),
+            Theme = Palettes.IndexOf(options.Theme),
             AutoStart = options.Url is not null,
             Display = options.Display,
             Parameters = options
         }, service);
         int exit;
-        if (!TerminalSession.TryOpen(true, !options.NoMouse, out var session))
+        if (Terminal.TryOpen(options.Display) is not { } session)
             return await RunPlainAsync(options, service, cancellationToken);
         using (session)
         {
             try
             {
-                exit = await ui.RunAsync(session, capabilities, cancellationToken);
+                exit = await ui.RunAsync(session, cancellationToken);
             }
             catch (IOException)
             {
@@ -105,29 +104,29 @@ internal static partial class ShofliApp
             }
         }
         if (ui.Result is { } result)
-            PrintSummary(result, capabilities.Colors != ColorMode.None && !Console.IsOutputRedirected);
+            PrintSummary(result, session.Capabilities, ui.SelectedTheme);
         return exit;
     }
 
     private static async Task<int> RunPlainAsync(AppOptions options, IWatchService service, CancellationToken cancellationToken)
     {
-        if (options.Job is Job.History or Job.Search or Job.Resume)
-            return await LibraryCommandAsync(options, service, cancellationToken);
-        if (options.Url is null && !options.Demo)
-        {
-            Console.Error.WriteLine("Give me a video to watch: shofli <url> [question]   (or run me in a terminal for the interactive card)");
-            return 2;
-        }
-        if (!VideoSource.TryParse(options.Url ?? DemoData.Source.Original, out var source, out var error))
-        {
-            Console.Error.WriteLine(error);
-            return 2;
-        }
         var originalEncoding = Console.OutputEncoding;
         // Files and pipes get UTF-8 too: titles, timestamps and separators must survive redirection.
         Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
+            if (options.Job is Job.History or Job.Search or Job.Resume)
+                return await LibraryCommandAsync(options, service, cancellationToken);
+            if (options.Url is null && !options.Demo)
+            {
+                Console.Error.WriteLine("Give me a video to watch: shofli <url> [question]   (or run me in a terminal for the interactive card)");
+                return 2;
+            }
+            if (!VideoSource.TryParse(options.Url ?? DemoData.Source.Original, out var source, out var error))
+            {
+                Console.Error.WriteLine(error);
+                return 2;
+            }
             var events = Channel.CreateUnbounded<WatchEvent>();
             var pipeline = Pipeline(service, Request(options, source, options.Question), options.Model, options.Effort);
             var run = Task.Run(() => pipeline.RunAsync(events.Writer, cancellationToken), cancellationToken);
@@ -202,13 +201,16 @@ internal static partial class ShofliApp
             _ => Screen.Intake
         };
         var colors = options.Color switch { "256" => ColorMode.Ansi256, "16" => ColorMode.Ansi16, "none" => ColorMode.None, _ => ColorMode.TrueColor };
-        var ui = new ShofliUi(new UiOptions(Version) { Parameters = options, Theme = Math.Max(0, Theme.IndexOf(options.Theme)), Model = options.Model, Effort = options.Effort },
+        var ui = new ShofliUi(new UiOptions(Version) { Parameters = options, Theme = Palettes.IndexOf(options.Theme), Model = options.Model, Effort = options.Effort },
             new DemoWatchService());
         var output = ui.Snapshot(screen, options.Width ?? 120, options.Height ?? 40, options.Time ?? 8, colors, options.Ascii);
         var original = Console.OutputEncoding;
-        Console.OutputEncoding = new UTF8Encoding(false);
-        Console.Write(output);
-        Console.OutputEncoding = original;
+        try
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+            Console.Write(output);
+        }
+        finally { Console.OutputEncoding = original; }
         return 0;
     }
 
@@ -233,9 +235,9 @@ internal static partial class ShofliApp
     };
 
     // After the full-screen show, the verdict stays in your scrollback.
-    private static void PrintSummary(WatchResult result, bool color)
+    private static void PrintSummary(WatchResult result, TerminalCapabilities display, Theme theme)
     {
-        var theme = Theme.All[0];
+        bool color = display.Colors != ColorMode.None && !Console.IsOutputRedirected;
         string Paint(string text, Rgb rgb, bool bold = false) => color
             ? $"\x1b[{(bold ? "1;" : "")}38;2;{rgb.R};{rgb.G};{rgb.B}m{text}\x1b[0m" : text;
         var original = Console.OutputEncoding;
@@ -243,13 +245,17 @@ internal static partial class ShofliApp
             Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
-            var stars = new string('★', (int)Math.Round(result.Rating / 2)) + new string('☆', 5 - (int)Math.Round(result.Rating / 2));
-            var badge = color ? "\x1b[1;38;2;9;11;23;48;2;94;240;224m SHOFLI \x1b[0m" : "[SHOFLI]";
+            int count = Math.Clamp((int)Math.Round(result.Rating / 2), 0, 5);
+            var stars = new string(display.Ascii ? '*' : '★', count) + new string(display.Ascii ? '.' : '☆', 5 - count);
+            var ink = theme.Background;
+            var bg = theme.Primary;
+            var badge = color ? $"\x1b[1;38;2;{ink.R};{ink.G};{ink.B};48;2;{bg.R};{bg.G};{bg.B}m SHOFLI \x1b[0m" : "[SHOFLI]";
             Console.WriteLine();
             Console.WriteLine($"{badge} {Paint("TL;DW", theme.Primary, true)}  {Paint(stars, theme.Warning)} {Paint($"{result.Rating:0.#}/10", theme.Warning, true)}");
-            Console.WriteLine(Paint($"\u201C{DisplayText.Sanitize(result.Verdict)}\u201D", theme.Text, true));
+            var verdict = DisplayText.Sanitize(result.Verdict);
+            Console.WriteLine(Paint(display.Ascii ? $"\"{verdict}\"" : $"\u201C{verdict}\u201D", theme.Text, true));
             var video = result.Video;
-            Console.WriteLine(Paint(string.Join("  ·  ", new[] { video.Title, video.Channel, video.DurationSeconds is { } d ? Time.Stamp(d) : null }
+            Console.WriteLine(Paint(string.Join(display.Ascii ? " | " : "  ·  ", new[] { video.Title, video.Channel, video.DurationSeconds is { } d ? Time.Stamp(d) : null }
                 .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => DisplayText.Sanitize(s))), theme.Muted));
             Console.WriteLine();
             if (!string.IsNullOrWhiteSpace(result.TlDr))
@@ -267,7 +273,7 @@ internal static partial class ShofliApp
                 foreach (var moment in result.Moments)
                     Console.WriteLine($"  {Paint(Time.Stamp(moment.Seconds).PadLeft(7), theme.Accent, true)}  {DisplayText.Sanitize(moment.Title)}  {Paint(result.Link(moment), theme.Muted)}");
             }
-            if (result.Stats is { } stats) Console.WriteLine(Paint(stats.Line, theme.Muted));
+            if (result.Stats is { } stats) Console.WriteLine(Paint(Ui.Widgets.Chrome(display.Ascii, stats.Line), theme.Muted));
             if (result.HistoryId is { } id) Console.WriteLine($"Resume: shofli resume {id}");
             if (result.ReportPath is { } path)
             {

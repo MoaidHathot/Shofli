@@ -58,7 +58,7 @@ internal static class WatchLibrary
         var result = await LoadAsync(path, token);
         var moments = new List<KeyMoment>();
         foreach (var m in result.Moments)
-            moments.Add(m with { Image = m.FramePath is null ? null : (await RgbImage.LoadAsync(m.FramePath, token))?.Fit(640, 360) });
+            moments.Add(m with { Image = m.FramePath is null ? null : (await StbImage.LoadAsync(m.FramePath, token))?.Fit(640, 360) });
         return result with { HistoryId = id, Moments = moments };
     }
 

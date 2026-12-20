@@ -35,13 +35,13 @@ internal static class HtmlReport
         foreach (var turn in result.Conversation) Section(turn.Question, turn.Answer);
         async Task Card(KeyMoment m)
         {
-            var image = m.Image ?? (m.FramePath is null ? null : await RgbImage.LoadAsync(m.FramePath, token));
+            var image = m.Image ?? (m.FramePath is null ? null : await StbImage.LoadAsync(m.FramePath, token));
             b.Append($"<article><a href=\"{Link(result.Link(m))}\">");
             if (image is not null)
             {
                 var thumb = image.Fit(560, 315);
                 using var memory = new MemoryStream();
-                new ImageWriter().WriteJpg(thumb.Pixels, thumb.Width, thumb.Height, ColorComponents.RedGreenBlue, memory, 85);
+                new ImageWriter().WriteJpg(thumb.Pixels.ToArray(), thumb.Width, thumb.Height, ColorComponents.RedGreenBlue, memory, 85);
                 b.Append($"<img alt=\"{Text(m.Title)}\" src=\"data:image/jpeg;base64,{Convert.ToBase64String(memory.ToArray())}\">");
             }
             b.Append($"<strong>{Time.Stamp(m.Seconds)}</strong> <bdi>{Text(m.Title)}</bdi></a><p dir=auto>{Text(m.Caption)}</p></article>");

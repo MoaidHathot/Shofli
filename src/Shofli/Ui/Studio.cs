@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using Shofli.Imaging;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli.Ui;
@@ -13,11 +12,21 @@ internal sealed partial class ShofliUi
     private Panel panel;
     private int selected, sourceIndex, visibleRows = 8, chatScroll;
     private bool focusedOnly;
-    private readonly TextField entry = new(4096);
+    private readonly Editor studioEditor = new(4096);
+    private TextField entry => studioEditor.Input;
     private readonly ConcurrentQueue<Action> updates = new();
-    private CancellationTokenSource? worker;
-    private Task? pending;
-    private string? working, panelMessage, questionInFlight, startupQuestion;
+    private Action? wake;
+
+    private void Post(Action update)
+    {
+        updates.Enqueue(update);
+        // Disconnect the wake signal before the live wait handle is disposed.
+        lock (updates) wake?.Invoke();
+    }
+
+    private UiOperation? worker;
+    private string? working, panelMessage, startupQuestion;
+    private string? QuestionInFlight => worker?.Draft;
     private IReadOnlyList<LibraryEntry> library = [];
     private IReadOnlyList<TranscriptSegment> cues = [];
     private IReadOnlyList<FrameRecord> frames = [];
@@ -25,54 +34,68 @@ internal sealed partial class ShofliUi
     private Task<RgbImage?>? loading;
     private RgbImage? still;
     private ReviewProposal? proposal;
-    private TaskCompletionSource<bool>? permission;
+    private TaskCompletionSource<bool>? permission, presentedPermission;
     private WatchResult? ActiveVideo => Result?.Videos().ElementAtOrDefault(sourceIndex);
     private bool Typing => editing is not null || panel is Panel.Ask or Panel.History or Panel.Export or Panel.Transcript;
     private bool Busy => worker is not null;
 
-    private void Work<T>(string label, Func<CancellationToken, Task<T>> task, Action<T> apply)
+    private void Work<T>(string label, Func<CancellationToken, Task<T>> task, Action<T> apply, string? draft = null)
     {
         CancelWork();
-        var owner = worker = new CancellationTokenSource();
-        var token = owner.Token;
-        working = label;
+        var owner = worker = new UiOperation(lifetime, draft);
+        var token = owner.Source.Token;
+        working = Widgets.Chrome(ascii, label);
         panelMessage = null;
-        pending = Task.Run(async () =>
+        owner.Completion = Task.Run(async () =>
         {
             try
             {
+                token.ThrowIfCancellationRequested();
                 var value = await task(token);
-                updates.Enqueue(() => { if (worker == owner) { worker = null; working = null; apply(value); } });
+                Post(() =>
+                {
+                    if (worker != owner || token.IsCancellationRequested) return;
+                    worker = null;
+                    owner.Source.Dispose();
+                    working = null;
+                    apply(value);
+                });
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                updates.Enqueue(() =>
+                Post(() =>
                 {
-                    if (worker != owner) return;
+                    if (worker != owner || token.IsCancellationRequested) return;
                     worker = null;
+                    owner.Source.Dispose();
                     working = null;
                     panelMessage = DisplayText.Sanitize(ex.Message);
-                    if (questionInFlight is not null) entry.Set(questionInFlight);
-                    questionInFlight = null;
+                    if (owner.Draft is not null) entry.Set(owner.Draft, state.Time);
                 });
             }
         });
     }
 
-    private void CancelWork()
+    private void CancelWork(bool restoreDraft = false)
     {
-        worker?.Cancel();
+        var old = worker;
         worker = null;
+        if (old != null)
+        {
+            if (restoreDraft && old.Draft != null) entry.Set(old.Draft, state.Time);
+            pending.Add(old.StopAsync());
+        }
         permission?.TrySetResult(false);
-        permission = null;
+        permission = presentedPermission = null;
         proposal = null;
         working = null;
-        questionInFlight = null;
+        lastCanvas = null;
     }
 
     private void Open(Panel next, string? initial = null)
     {
         if (Busy) CancelWork();
+        lastCanvas = null;
         transition = null;
         state.Help = false;
         panel = next;
@@ -131,7 +154,7 @@ internal sealed partial class ShofliUi
                 selected = NearestIndex(cues.Select(s => s.Start), seconds);
             }
             if (startupQuestion is not null) Ask(startupQuestion);
-            else if (export is not null) state.Say("Saved · " + DisplayText.RedactHome(export));
+            else if (export is not null) state.Say($"Saved {Separator} {DisplayText.RedactHome(export)}");
         });
     }
 
@@ -141,25 +164,31 @@ internal sealed partial class ShofliUi
         startupQuestion = null;
         Open(Panel.Ask);
         var config = state.Options with { Model = state.Model, Effort = state.Effort };
-        questionInFlight = question;
-        Work("Checking my notes…", token => ShofliApp.AskAsync(service, result, question, config, ConfirmAsync,
-            activity => updates.Enqueue(() => { if (!token.IsCancellationRequested && Busy) working = DisplayText.Sanitize(activity.Text); }), token), reply =>
+        Work("Checking my notes…", token => ShofliApp.AskAsync(service, result, question.Trim(), config, ConfirmAsync,
+            activity => Post(() =>
+            {
+                if (worker?.Source.Token == token && !token.IsCancellationRequested) working = DisplayText.Sanitize(activity.Text);
+            }), token), reply =>
         {
             state.Watch!.Apply(new CompletedEvent(reply), state.Time);
             sourceIndex = reply.Conversation.LastOrDefault()?.SourceIndex ?? 0;
-            questionInFlight = null;
             chatScroll = 0;
-        });
+        }, draft: question);
     }
 
     private Task<bool> ConfirmAsync(ReviewProposal plan, CancellationToken token)
     {
         var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        updates.Enqueue(() =>
+        Post(() =>
         {
-            if (token.IsCancellationRequested) return;
+            if (token.IsCancellationRequested || worker?.Source.Token != token || panel != Panel.Ask || permission != null)
+            {
+                decision.TrySetResult(false);
+                return;
+            }
             proposal = plan;
             permission = decision;
+            InvalidateTargets();
             panel = Panel.Revisit;
         });
         return decision.Task.WaitAsync(token);
@@ -167,11 +196,16 @@ internal sealed partial class ShofliUi
 
     private void Decide(bool yes)
     {
-        permission?.TrySetResult(yes);
+        if (panel != Panel.Revisit || permission == null || worker?.Source.IsCancellationRequested != false) return;
+        // An affirmative key already queued when the worker requested permission
+        // must never approve a proposal the user hasn't actually seen.
+        if (yes && permission != presentedPermission) return;
+        if (!permission.TrySetResult(yes)) return;
+        InvalidateTargets();
         permission = null;
         proposal = null;
         panel = Panel.Ask;
-        working = yes ? "Back to the footage…" : "Sticking to my notes…";
+        working = Widgets.Chrome(ascii, yes ? "Back to the footage…" : "Sticking to my notes…");
     }
 
     private void Export()
@@ -186,13 +220,14 @@ internal sealed partial class ShofliUi
         Work("Wrapping this one to go…", token => ReportWriter.SaveAsync(result, target, token), path =>
         {
             Open(Panel.Closed);
-            state.Say($"Saved · {DisplayText.RedactHome(path ?? target)}", 6);
+            state.Say($"Saved {Separator} {DisplayText.RedactHome(path ?? target)}", 6);
         });
     }
 
     private void DoctorPanel()
     {
         Open(Panel.Doctor);
+        var separator = Separator;
         var runner = new ReplayRunner(new ReplayOptions { Package = state.Options.Replay });
         Work("Checking the projector…", async token =>
         {
@@ -200,7 +235,7 @@ internal sealed partial class ShofliUi
             using var doc = result.TryParseJson() ?? throw new InvalidOperationException("Couldn't run Replay doctor.");
             var lines = doc.RootElement.GetProperty("dependencies").EnumerateArray().Select(d =>
                 $"{(d.TryGetProperty("isFound", out var ready) && ready.GetBoolean() ? "+" : "-")} {d.GetProperty("name").GetString()}  {(d.TryGetProperty("version", out var v) ? v.GetString() : "")}").ToList();
-            lines.Insert(0, $"{runner.Options.Package} · Shofli {options.Version}");
+            lines.Insert(0, $"{runner.Options.Package} {separator} Shofli {options.Version}");
             return lines;
         }, lines => checks = lines);
     }
@@ -225,7 +260,7 @@ internal sealed partial class ShofliUi
         loading = null;
         if (frames.ElementAtOrDefault(selected) is not { } frame) return;
         if (frame.Path.Length == 0 && service.IsDemo) still = DemoData.Paint(selected % 7, frame.Seconds);
-        else loading = RgbImage.LoadAsync(frame.Path, CancellationToken.None);
+        else loading = StbImage.LoadAsync(frame.Path, lifetime);
     }
 
     private static int NearestIndex(IEnumerable<double> times, double t) => times.Select((time, i) => (time, i))
@@ -261,7 +296,7 @@ internal sealed partial class ShofliUi
             actions.Add(("R", "Watch again with current settings", Retry));
             actions.Add(("N", "New screening", () => { Open(Panel.Closed); Restart(true); }));
         }
-        actions.Add(("F5", "Control room · all options", () => Open(Panel.Settings)));
+        actions.Add(("F5", $"Control room {Separator} all options", () => Open(Panel.Settings)));
         actions.Add(("F7", "Library & cross-video search", () => Open(Panel.History)));
         actions.Add(("F4", "Change theme", state.NextTheme));
         return actions;
@@ -282,7 +317,7 @@ internal sealed partial class ShofliUi
             var o = state.Options;
             o.Settings.Validate(o.SpeechToText);
             if (o.Job == Job.Compare && !VideoSource.TryParse(o.Other, out _, out _))
-                throw new ArgumentException("F5 → Watch → Second video needs a link or file.");
+                throw new ArgumentException(Widgets.Chrome(ascii, "F5 → Watch → Second video needs a link or file."));
             return true;
         }
         catch (ArgumentException ex) { state.IntakeError = ex.Message; state.IntakeErrorAt = state.Time; return false; }

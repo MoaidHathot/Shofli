@@ -88,8 +88,8 @@ internal static class Transitions
                     continue;
                 var glow = 1 - Math.Abs(x - edge) / 2;
                 var color = theme.Spectrum(y / (double)target.Height * 0.8 + progress);
-                target.Cells[y * target.Width + x] = new Cell(target.Ascii ? '#' : glow > 0.6 ? '█' : '▓', color,
-                    Rgb.Lerp(theme.Background, color, 0.5));
+                // The edge can land on either half of a wide character in the mixed frame.
+                target.Set(x, y, target.Ascii ? '#' : glow > 0.6 ? '█' : '▓', color, Rgb.Lerp(theme.Background, color, 0.5));
             }
         }
     }
@@ -121,9 +121,7 @@ internal static class Transitions
                 var light = 0.75 + 0.25 * (1 - y / (double)target.Height);
                 var color = velvet.Scale(folds * light);
                 var trim = limit - fromEdge < 1;
-                target.Cells[y * target.Width + x] = trim
-                    ? new Cell(target.Ascii ? '|' : x < half ? '▐' : '▌', gold, color)
-                    : new Cell(' ', default, color);
+                target.Set(x, y, trim ? target.Ascii ? '|' : x < half ? '▐' : '▌' : ' ', trim ? gold : default, color);
             }
         }
         // A valance with a golden fringe across the top.
@@ -139,12 +137,9 @@ internal static class Transitions
             const string title = "TL;DW";
             var x = (target.Width - PixelFont.Measure(title)) / 2;
             var y = target.Height / 2 - 3;
-            var stage = new Canvas(target.Width, target.Height) { Ascii = target.Ascii };
-            Array.Copy(target.Cells, stage.Cells, target.Cells.Length);
-            PixelFont.Draw(stage, x, y, title, theme, time, TitleEffect.Glitch, shadow: false);
+            PixelFont.Draw(target, x, y, title, theme, time, TitleEffect.Glitch, shadow: false);
             var caption = "too long; didn't watch. (I did.)";
-            stage.Text((target.Width - caption.Length) / 2, y + 6, caption, gold, CellStyle.Italic);
-            Array.Copy(stage.Cells, target.Cells, target.Cells.Length);
+            target.Text((target.Width - caption.Length) / 2, y + 6, caption, gold, CellStyle.Italic);
         }
         target.Images.Clear();
     }

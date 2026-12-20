@@ -1,6 +1,5 @@
 using Shofli.Imaging;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli.Ui;
@@ -11,42 +10,39 @@ internal sealed class SceneContext
     public required Avatar Avatar { get; set; }
     public required Confetti Confetti { get; init; }
     public required string Version { get; init; }
-    public Theme Theme { get; set; } = Theme.All[0];
+    public Theme Theme { get; set; } = Palettes.Default;
     public double Time { get; set; }
-    public bool NativeImages { get; set; }
+    public ImageProtocol? Protocol { get; set; }
+    public bool NativeImages => Protocol.HasValue;
     public CellPixels ImagePixels { get; set; } = new(10, 20);
     public bool Snapshot { get; set; }
     public bool Mouse { get; set; } = true;
 
-    public Rgb Paper => Rgb.Lerp(Theme.Surface, Theme.Background, 0.35);
+    public Rgb Paper => Theme.Panel;
 
     // Fit the source aspect in character cells. Blocks have 2x4 samples per cell;
     // Sixel uses the actual pixel size reported by the terminal (or --cell-size).
     public Rect FitImage(Rect bounds, RgbImage? image)
     {
-        if (bounds.IsEmpty) return new Rect(bounds.X, bounds.Y, 0, 0);
-        var cells = NativeImages ? ImagePixels : new CellPixels(2, 4);
-        var aspect = (image is null ? 16.0 / 9 : (double)image.Width / image.Height) * cells.Height / cells.Width;
-        var maxWidth = NativeImages ? Math.Min(bounds.Width, SixelEncoder.MaxSide / cells.Width) : bounds.Width;
-        var maxHeight = NativeImages ? Math.Min(bounds.Height, SixelEncoder.MaxSide / cells.Height) : bounds.Height;
-        var width = (int)Math.Clamp(Math.Round(maxHeight * aspect), 1, maxWidth);
-        var height = (int)Math.Clamp(Math.Round(width / aspect), 1, maxHeight);
-        return new Rect(bounds.X + (bounds.Width - width) / 2, bounds.Y + (bounds.Height - height) / 2, width, height);
+        return ImageGeometry.Fit(bounds, image?.Width ?? 16, image?.Height ?? 9, Protocol, ImagePixels);
     }
 
     // A photo: a native Sixel placement when the terminal supports it, quadrant blocks otherwise.
     public void Image(Canvas c, Rect area, RgbImage image)
     {
-        area = area.Intersect(c.Bounds);
+        area = area.Intersect(c.Clip);
         if (area.Width < 2 || area.Height < 1)
             return;
-        if (NativeImages && !c.Ascii)
+        c.NativeImages = NativeImages && !c.Ascii;
+        if (c.NativeImages)
         {
-            c.Fill(area, Paper);
-            c.Images.Add(new ImagePlacement(area.X, area.Y, area.Width, area.Height, image));
+            // The filmstrip and poster use fixed cover slots, unlike the fitted
+            // viewer. With very large fonts even a small slot may exceed the encoder.
+            int limit = Protocol == ImageProtocol.Sixel ? ImageGeometry.SixelLimit : ImageGeometry.RasterLimit;
+            if (area.Width > limit / ImagePixels.Width || area.Height > limit / ImagePixels.Height)
+                area = FitImage(area, image);
         }
-        else
-            BlockImage.Draw(c, area, image, Paper);
+        c.Image(area, image, ImageFit.Cover, Paper, c.NativeImages ? .6f : 0);
     }
 
     public bool Hovered(string id, int index = -1) => State.HoverId == id && (index < 0 || State.HoverIndex == index);
@@ -95,7 +91,7 @@ internal static class IntakeScene
     public static string Line(SceneContext ctx)
     {
         var state = ctx.State;
-        if (state.IntakeError is { } error && ctx.Time - state.IntakeErrorAt < 6)
+        if (state.IntakeError is { } error)
             return error;
         if (!state.Url.IsEmpty && VideoSource.TryParse(state.Url.Text, out var source, out _))
             return source.Kind switch
@@ -188,12 +184,12 @@ internal static class IntakeScene
             Job.Compare => "F5 to set video B", Job.Channel or Job.Playlist => $"first {state.Options.Settings.Latest} · F5 to change",
             _ => "YouTube, any video page, or a local file"
         };
-        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), sourceLabel, hint, state.Url,
-            "https://www.youtube.com/watch?v=...", theme, time, state.Focus == 0, ctx.Hovered("url"), urlValid, "url", paper);
+        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), sourceLabel, hint, state.UrlEditor,
+            "https://www.youtube.com/watch?v=...", theme, time, state.Focus == 0, ctx.Hovered("url"), urlValid, "url", paper, state.Paused);
         y += fieldSpacing;
-        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "QUESTION", "optional", state.Question,
+        Widgets.Field(c, new Rect(fieldX, y, fieldWidth, 4), "QUESTION", "optional", state.QuestionEditor,
             "What's the main argument? Is it worth my time? What did they announce?", theme, time, state.Focus == 1,
-            ctx.Hovered("question"), true, "question", paper);
+            ctx.Hovered("question"), true, "question", paper, state.Paused);
         y += fieldSpacing;
         var pressed = time - state.PressedAt < 0.18;
         var goWidth = Math.Min(24, fieldWidth - 4);
@@ -207,7 +203,7 @@ internal static class IntakeScene
             Chip(c, ref chipX, y, "REASONING", state.Effort, theme, paper, state.Focus == 4, ctx.Hovered("effort"), "effort", form.Right - 4);
         }
         y += buttonHeight + 1;
-        if (state.IntakeError is { } error && time - state.IntakeErrorAt < 6)
+        if (state.IntakeError is { } error)
             c.Text(fieldX, y, error, theme.Danger, CellStyle.Bold, maxWidth: fieldWidth);
         else if (state.Notice is { } notice)
             c.Text(fieldX, y, notice, theme.Warning, maxWidth: fieldWidth);
@@ -231,7 +227,8 @@ internal static class IntakeScene
             if (y + 1 < contentBottom)
             {
                 var evidence = s.TranscriptOnly ? "transcript only" : s.VisualOnly ? "visual only" : $"{s.Budget(state.Options.Frames)} samples{(s.SmartFrames ? " + smart seeks" : "")}";
-                c.Text(fieldX, y + 1, $"{evidence}  ·  {s.Range}  ·  {s.Style}  ·  {s.Language}", theme.Secondary, CellStyle.Italic, maxWidth: fieldWidth);
+                var separator = c.Ascii ? '.' : '·';
+                c.Text(fieldX, y + 1, $"{evidence}  {separator}  {s.Range}  {separator}  {s.Style}  {separator}  {s.Language}", theme.Secondary, CellStyle.Italic, maxWidth: fieldWidth);
             }
         }
         y += 2;
@@ -274,7 +271,7 @@ internal static class IntakeScene
     private static void Chip(Canvas c, ref int x, int y, string label, string value, Theme theme, Rgb paper, bool focused,
         bool hovered, string id, int right)
     {
-        var width = Math.Max(label.Length, value.Length) + 4;
+        var width = Math.Max(DisplayText.Width(label), DisplayText.Width(value)) + 4;
         if (x + width > right)
             return;
         var area = new Rect(x, y, width, 3);

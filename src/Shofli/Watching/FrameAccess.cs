@@ -16,7 +16,7 @@ internal static class FrameAccess
         foreach (var frame in requested)
         {
             token.ThrowIfCancellationRequested();
-            if (await RgbImage.LoadAsync(frame.Path, token) is not { } image) continue;
+            if (await StbImage.LoadAsync(frame.Path, token) is not { } image) continue;
             present.Add(frame);
             cells.Add((image.Fit(width, height), $"#{cells.Count + 1} {Time.Stamp(frame.Seconds)}"));
         }

@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli;

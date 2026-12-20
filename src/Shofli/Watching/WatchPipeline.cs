@@ -377,7 +377,7 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
             moments.Add(new KeyMoment(draft.Seconds, draft.Title, draft.Caption)
             {
                 FramePath = frame?.Path,
-                Image = frame is not null ? (await RgbImage.LoadAsync(frame.Path, token))?.Fit(640, 360) : null
+                Image = frame is not null ? (await StbImage.LoadAsync(frame.Path, token))?.Fit(640, 360) : null
             });
         }
         return moments;
@@ -461,7 +461,7 @@ internal sealed class WatchPipeline(WatchRequest request, ReplayRunner replay, I
             if (!seenFrames.Add(path))
                 return;
         }
-        if (await RgbImage.LoadAsync(path, cancellationToken) is not { } image)
+        if (await StbImage.LoadAsync(path, cancellationToken) is not { } image)
         {
             lock (gate) seenFrames.Remove(path);
             return;

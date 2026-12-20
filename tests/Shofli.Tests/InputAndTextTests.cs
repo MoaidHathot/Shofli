@@ -1,5 +1,4 @@
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Ui;
 
 namespace Shofli.Tests;
@@ -144,9 +143,22 @@ public sealed class TextFieldTests
     [Fact]
     public void RespectsTheMaximumLength()
     {
-        var field = new TextField(5);
+        var field = Editor.Create(5);
         field.Insert("1234567", 0);
         Assert.Equal("12345", field.Text);
+    }
+
+    [Fact]
+    public void ControlAGoesHomeAndDeletionRespectsGraphemes()
+    {
+        var field = Editor.Create();
+        field.Set("abc");
+        field.Handle(Key(ConsoleKey.A, '\x01', ConsoleModifiers.Control), 0);
+        field.Insert("X", 0);
+        Assert.Equal("Xabc", field.Text);
+        field.Insert("🎬", 0);
+        field.Handle(Key(ConsoleKey.Backspace), 0);
+        Assert.Equal("Xabc", field.Text);
     }
 }
 

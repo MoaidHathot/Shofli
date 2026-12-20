@@ -56,6 +56,7 @@ internal static class FollowUp
             Use kind "speech" only for missing speech when the saved transcript cannot answer. Don't request another look just to confirm a supported answer.
             """);
         var first = await analyst.AskAsync(prompt.ToString(), saved is null ? [] : [saved.Path], activity, token);
+        token.ThrowIfCancellationRequested();
         var (answer, confidence, plan) = Parse(first, videos, analyst.SupportsVision);
         List<FrameRecord> proof = [];
         var basisLabel = "saved evidence";
@@ -81,6 +82,7 @@ internal static class FollowUp
             var proposal = plan with { Seconds = speech ? [start, end] : [.. missing.Select(m => m.Seconds)], Action = speech
                 ? replay.Options.SpeechToText ? "retry captions + local Whisper for this clip if missing" : "retry captions for this clip" : "capture frames (may download media)" };
             var granted = missing.Count > 0 && (settings.Revisit == Revisit.Auto || settings.Revisit == Revisit.Ask && await confirm(proposal, token));
+            token.ThrowIfCancellationRequested();
             var note = missing.Count > 0 && !granted ? "Additional retrieval not approved. Use saved evidence only." : "";
             if (missing.Count > 0 && !granted) basisLabel = "saved only · revisit declined";
             if (granted)

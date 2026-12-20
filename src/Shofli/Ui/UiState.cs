@@ -48,6 +48,7 @@ internal sealed class WatchView
     public double StartedAt { get; init; }
     public double? FinishedAt { get; private set; }
     public WatchResult? Result { get; private set; }
+    public (int Width, Theme Theme, List<StyledLine> Lines)? ReportLines { get; set; }
     public string? Error { get; private set; }
     public string? Hint { get; private set; }
 
@@ -114,6 +115,7 @@ internal sealed class WatchView
                 break;
             case CompletedEvent completed:
                 Result = completed.Result;
+                ReportLines = null;
                 Coverage = completed.Result.Stats;
                 FinishedAt = now;
                 break;
@@ -154,15 +156,21 @@ internal sealed class UiState
     public double ScreenSince { get; private set; }
     public double Time { get; set; } = 2;
     public int ThemeIndex { get; set; }
-    public bool Paused { get; set; }
+    public bool Paused
+    {
+        get;
+        set { field = value; if (value) previousTheme = null; }
+    }
     public bool Help { get; set; }
     public bool Quit { get; set; }
     public AppOptions Options { get; set; } = new();
     public string? Notice { get; private set; }
     public double NoticeUntil { get; private set; }
 
-    public TextField Url { get; } = new();
-    public TextField Question { get; } = new(1000);
+    public Editor UrlEditor { get; } = new();
+    public Editor QuestionEditor { get; } = new(1000);
+    public TextField Url => UrlEditor.Input;
+    public TextField Question => QuestionEditor.Input;
     public int Focus { get; set; }
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "";
@@ -186,8 +194,8 @@ internal sealed class UiState
 
     public Theme Palette(bool snapshot = false)
     {
-        var target = Theme.All[ThemeIndex];
-        if (snapshot || previousTheme is null)
+        var target = Palettes.All[ThemeIndex];
+        if (snapshot || Paused || previousTheme is null)
             return target;
         var amount = Math.Clamp((Time - themeChangedAt) / 0.55, 0, 1);
         amount = amount * amount * (3 - 2 * amount);
@@ -196,8 +204,8 @@ internal sealed class UiState
 
     public void NextTheme()
     {
-        previousTheme = Palette();
-        ThemeIndex = (ThemeIndex + 1) % Theme.All.Length;
+        previousTheme = MotionActive ? Palette() : null;
+        ThemeIndex = (ThemeIndex + 1) % Palettes.All.Length;
         themeChangedAt = Time;
     }
 
@@ -215,10 +223,20 @@ internal sealed class UiState
         NoticeUntil = Time + seconds;
     }
 
-    public void ExpireNotice()
+    public bool ExpireMessages()
     {
+        bool changed = false;
         if (Notice is not null && Time >= NoticeUntil)
+        {
             Notice = null;
+            changed = true;
+        }
+        if (IntakeError is not null && Time >= IntakeErrorAt + 6)
+        {
+            IntakeError = null;
+            changed = true;
+        }
+        return changed;
     }
 }
 

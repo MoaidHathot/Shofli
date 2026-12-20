@@ -4,17 +4,28 @@ using Shofli.Rendering;
 
 namespace Shofli.Ui;
 
-internal readonly record struct Span(string Text, Rgb Color, CellStyle Style = CellStyle.None, string? Link = null);
-
 internal sealed record StyledLine(IReadOnlyList<Span> Spans, int Indent = 0)
 {
     public static readonly StyledLine Empty = new([]);
+    public int Columns { get; } = Spans.Sum(span => DisplayText.Width(span.Text));
 
     public void Draw(Canvas c, int x, int y, int maxWidth)
     {
-        var rtl = Spans.Count > 0 && Bidi.RightToLeft(Spans.FirstOrDefault(s => s.Text.Any(char.IsLetter)).Text ?? "");
-        var cursor = rtl ? x + Math.Max(0, maxWidth - Indent - Spans.Sum(s => DisplayText.Width(s.Text))) : x + Indent;
-        foreach (var span in rtl ? Spans.Reverse() : Spans)
+        var runs = Spans;
+        if (c.Ascii && Spans.Count > 0 && Spans[0].Text is "│ " or "• ")
+        {
+            var copy = Spans.ToArray();
+            copy[0] = copy[0] with { Text = copy[0].Text == "│ " ? "| " : "* " };
+            runs = copy;
+        }
+        if (runs.Any(s => Bidi.NeedsLayout(s.Text)))
+        {
+            var rtl = Bidi.RightToLeft(runs.FirstOrDefault(span => span.Text.Any(char.IsLetter)).Text ?? "");
+            Bidi.DrawRuns(c, new Rect(x + (rtl ? 0 : Indent), y, maxWidth - Indent, 1), runs);
+            return;
+        }
+        var cursor = x + Indent;
+        foreach (var span in runs)
         {
             var remaining = x + maxWidth - cursor;
             if (remaining <= 0)
@@ -161,10 +172,10 @@ internal static partial class Markdown
                         Flush();
                         continue;
                     }
-                    // A word longer than the line (a URL): hard-split it.
-                    var take = Math.Max(1, Math.Min(piece.Length, available));
-                    current.Add(span with { Text = piece[..take] });
-                    piece = piece[take..];
+                    // A long word may include wide cells or multi-codepoint graphemes.
+                    var prefix = DisplayText.Prefix(piece, available);
+                    current.Add(span with { Text = prefix });
+                    piece = piece[prefix.Length..];
                     Flush();
                 }
             }

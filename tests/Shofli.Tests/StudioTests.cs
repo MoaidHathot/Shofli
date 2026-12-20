@@ -105,6 +105,33 @@ public sealed class StudioTests : IDisposable
         }
     }
 
+    // Optional local-media test: exercises the packaged Replay CLI, ffmpeg, evidence
+    // ingestion, contact sheet, thumbnails and exports with a deterministic analyst.
+    [Fact]
+    public async Task LocalClipKeepsFrameEvidenceThroughHtmlExport()
+    {
+        var path = Environment.GetEnvironmentVariable("SHOFLI_TEST_CLIP");
+        if (string.IsNullOrWhiteSpace(path)) Assert.Skip("Set SHOFLI_TEST_CLIP to an approved local MP4 of at least four seconds.");
+        Assert.True(File.Exists(path));
+        Assert.True(VideoSource.TryParse(Path.GetFullPath(path), out var source, out _));
+        var options = new ReplayOptions { Fresh = true, Frames = 4, Settings = new WatchSettings
+            { Mode = WatchMode.Quick, VisualOnly = true, Ocr = "off", SaveHistory = false } };
+        using var web = new WebMetadata("test");
+        await using var analyst = new TestAnalyst(_ => """{"summary":"Test pattern","moments":[{"timestamp":"0:02","title":"Middle"}]}""");
+        var pipeline = new WatchPipeline(new WatchRequest(source, null) { Replay = options }, new ReplayRunner(options), analyst, web);
+        var channel = Channel.CreateUnbounded<WatchEvent>();
+        await pipeline.RunAsync(channel.Writer, Token);
+        var events = new List<WatchEvent>();
+        await foreach (var e in channel.Reader.ReadAllAsync(Token)) events.Add(e);
+        Assert.DoesNotContain(events, e => e is FailedEvent);
+        var result = Assert.Single(events.OfType<CompletedEvent>()).Result;
+        Assert.NotEmpty(result.Stats!.Supplied);
+        var moment = Assert.Single(result.Moments);
+        Assert.True(File.Exists(moment.FramePath));
+        Assert.NotNull(moment.Image);
+        Assert.Contains("data:image/jpeg;base64,", await HtmlReport.RenderAsync(result, Token));
+    }
+
     private sealed class TranscriptReplay(ReplayOptions options, string path) : ReplayRunner(options)
     {
         public int Calls { get; private set; }
@@ -196,7 +223,7 @@ public sealed class StudioTests : IDisposable
         foreach (var (w, h) in new[] { (40, 16), (80, 24), (132, 42) })
         {
             var ui = new ShofliUi(new UiOptions("test") { Parameters = new AppOptions { Snapshot = name } }, new DemoWatchService());
-            var output = ui.Snapshot(name is "settings" or "history" ? Screen.Intake : Screen.Results, w, h, 10, Terminal.ColorMode.None, false);
+            var output = ui.Snapshot(name is "settings" or "history" ? Screen.Intake : Screen.Results, w, h, 10, ColorMode.None, false);
             Assert.Contains(label, output);
         }
     }

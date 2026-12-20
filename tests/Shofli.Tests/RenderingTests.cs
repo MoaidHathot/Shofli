@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Shofli.Imaging;
 using Shofli.Rendering;
-using Shofli.Terminal;
 using Shofli.Ui;
 using Shofli.Watching;
 
@@ -20,7 +19,7 @@ public sealed class SceneTests
 
     private static string Render(string scene, int width, int height, bool ascii = false, ColorMode colors = ColorMode.TrueColor, string? theme = null)
     {
-        var ui = new ShofliUi(new UiOptions("1.2.3") { Theme = Math.Max(0, Theme.IndexOf(theme)) }, new DemoWatchService());
+        var ui = new ShofliUi(new UiOptions("1.2.3") { Theme = Palettes.IndexOf(theme) }, new DemoWatchService());
         var screen = scene switch { "watching" => Screen.Watching, "results" => Screen.Results, "failed" => Screen.Failed, _ => Screen.Intake };
         return ui.Snapshot(screen, width, height, 9, colors, ascii);
     }
@@ -43,7 +42,7 @@ public sealed class SceneTests
         var result = DemoData.Result(null, TimeSpan.Zero) with { Summary = string.Join('\n', Enumerable.Repeat("One more chapter", 60)) };
         watch.Apply(new CompletedEvent(result), 0);
         var state = new UiState { Watch = watch, SelectedMoment = 5 };
-        var ctx = new SceneContext { State = state, Avatar = new(), Confetti = new(), Version = "test", Snapshot = true, NativeImages = true };
+        var ctx = new SceneContext { State = state, Avatar = new(), Confetti = new(), Version = "test", Snapshot = true, Protocol = ImageProtocol.Sixel };
         Canvas RenderAt(int columns, int rows)
         {
             var canvas = new Canvas(columns, rows);
@@ -91,15 +90,15 @@ public sealed class SceneTests
     {
         var ctx = new SceneContext
         {
-            State = new(), Avatar = new(), Confetti = new(), Version = "test", NativeImages = true,
+            State = new(), Avatar = new(), Confetti = new(), Version = "test", Protocol = ImageProtocol.Sixel,
             ImagePixels = new CellPixels(cellWidth, cellHeight)
         };
         var image = new RgbImage(width, height, new byte[width * height * 3]);
         var area = new Rect(5, 7, 260, 70);
         var frame = ctx.FitImage(area, image);
         Assert.Equal(frame, frame.Intersect(area));
-        Assert.InRange(frame.Width * cellWidth, 1, SixelEncoder.MaxSide);
-        Assert.InRange(frame.Height * cellHeight, 1, SixelEncoder.MaxSide);
+        Assert.InRange(frame.Width * cellWidth, 1, ImageGeometry.SixelLimit);
+        Assert.InRange(frame.Height * cellHeight, 1, ImageGeometry.SixelLimit);
         Assert.InRange(Math.Abs(frame.Height * cellHeight - (double)frame.Width * cellWidth * height / width), 0, cellHeight);
     }
 
@@ -116,11 +115,11 @@ public sealed class SceneTests
     [InlineData("watching")]
     [InlineData("results")]
     [InlineData("failed")]
-    public void AsciiModeUsesOnlyAscii(string scene)
+    public void AsciiModeUsesPortableDecorationAndPreservesContent(string scene)
     {
-        var plain = Plain(Render(scene, 100, 30, ascii: true));
-        // Accented letters and the degree sign are content; every drawing symbol is ASCII.
-        Assert.DoesNotContain(plain, ch => ch > 0x7E && ch != '\u00B0');
+        var plain = Plain(Render(scene, 132, 42, ascii: true));
+        Assert.DoesNotContain(plain, ch => ch is >= '\u2500' and <= '\u259f' or >= '\u2800' and <= '\u28ff' or '▶' or '◀' or '•');
+        if (scene is "watching" or "results") Assert.Contains("180°C", plain);
     }
 
     [Fact]
@@ -266,7 +265,7 @@ public sealed class SixelTests
         try
         {
             ImageComposer.SaveJpeg(sheet, path);
-            Assert.NotNull(RgbImage.TryDecode(File.ReadAllBytes(path)));
+            Assert.NotNull(StbImage.TryDecode(File.ReadAllBytes(path)));
         }
         finally
         {
@@ -299,7 +298,7 @@ public sealed class ReportTests
     [Fact]
     public void MarkdownViewTurnsTimestampsIntoLinks()
     {
-        var lines = Markdown.Layout("- **Pressure** builds to 9 bar (3:46)", 60, Theme.All[0], seconds => $"https://t/{seconds}");
+        var lines = Markdown.Layout("- **Pressure** builds to 9 bar (3:46)", 60, Palettes.Default, seconds => $"https://t/{seconds}");
         var spans = lines.SelectMany(line => line.Spans).ToList();
         Assert.Contains(spans, span => span.Text == "3:46" && span.Link == "https://t/226");
         Assert.Contains(spans, span => span.Text == "Pressure" && span.Style.HasFlag(CellStyle.Bold));

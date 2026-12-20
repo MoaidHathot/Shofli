@@ -289,7 +289,23 @@ dotnet run --project src/Shofli -- --snapshot results --width 132 --height 42
 ```
 
 `--snapshot` prints one frame of a screen with demo data, which is handy for checking layouts.
+`--snapshot intake --width 80 --height 24 --time 9 --color none` writes UTF-8 without a BOM,
+one LF-terminated line per row (including the last), without cursor escapes, OSC links or image packets.
+`--ascii` simplifies drawing characters and uses ASCII art instead of native images. It preserves
+Unicode questions, video titles and transcripts. `--plain` and `--json` are report formats, independent
+of this screen snapshot contract. The same behavior applies to `tldw`.
+
+The normal build pins `Masrah`, `Masrah.Globalization` and `Masrah.Imaging.Stb` to `0.5.0-alpha.2`
+from NuGet.org. To develop against a sibling `Masrah` checkout, pass `-p:UseMasrahSource=true`.
+Use `dotnet test --solution Shofli.slnx -c Release -p:CopilotSkipCliDownload=true` for offline tests.
+Set `SHOFLI_TEST_CLIP` to a local MP4 (at least four seconds) to also exercise Replay and FFmpeg
+with a deterministic analyst. The optional clip test requires `Zakira.Replay` and its media tools.
+
 `tools/pack.ps1` packs this machine's platform and prints the `dnx` command to try the result.
+For both command names, use `tools/pack-tldw.ps1` on the same packages and run
+`tools/smoke-test.ps1 -Full -Package <Shofli or tldw> -Version <version> -Source <package directory>`
+for each. This checks the installed command and `dnx`, including raw snapshots, reports and the
+bundled Copilot runtime.
 Releases are described in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## License

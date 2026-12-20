@@ -1,5 +1,4 @@
 using System.Globalization;
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli;
@@ -47,7 +46,9 @@ internal sealed record AppOptions
     public int? Height { get; init; }
     public double? Time { get; init; }
 
-    public DisplayOptions Display => new(Color, Image, Ascii, NoMotion, Plain || Json, NoMouse, CellSize, Fps);
+    private static readonly Viewport LiveViewport = new(262_144);
+    public DisplayOptions Display => new(Color, Image, Ascii, NoMotion, Plain || Json, NoMouse, CellSize, Fps)
+        { Viewport = LiveViewport, AsciiDecorationsOnly = true, AutomaticImages = ImageProtocols.Sixel };
 
     public static AppOptions Parse(string[] args) => Parse(args, Environment.GetEnvironmentVariable);
 
@@ -118,7 +119,7 @@ internal sealed record AppOptions
                 "-o" or "--output" => options with { Output = Value() },
                 "--json" => options with { Json = true },
                 "--plain" => options with { Plain = true },
-                "--theme" => options with { Theme = OneOf(Rendering.Theme.All.Select(t => t.Name.ToLowerInvariant()).ToArray()) },
+                "--theme" => options with { Theme = OneOf(Rendering.Palettes.All.Select(t => t.Name.ToLowerInvariant()).ToArray()) },
                 "--image" => options with { Image = OneOf("auto", "sixel", "blocks") },
                 "--color" => options with { Color = OneOf("auto", "truecolor", "256", "16", "none") },
                 "--ascii" => options with { Ascii = true },

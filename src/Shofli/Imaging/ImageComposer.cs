@@ -24,7 +24,7 @@ internal static class ImageComposer
             var left = x0 + (cellWidth - scaled.Width) / 2;
             var top = y0 + (cellHeight - scaled.Height) / 2;
             for (var y = 0; y < scaled.Height; y++)
-                Buffer.BlockCopy(scaled.Pixels, y * scaled.Width * 3, pixels, ((top + y) * width + left) * 3, scaled.Width * 3);
+                scaled.Pixels.Slice(y * scaled.Width * 3, scaled.Width * 3).CopyTo(pixels.AsSpan(((top + y) * width + left) * 3));
             Label(pixels, width, x0 + 8, y0 + 8, cells[i].Label);
         }
         return new RgbImage(width, height, pixels);
@@ -34,7 +34,7 @@ internal static class ImageComposer
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var stream = File.Create(path);
-        new ImageWriter().WriteJpg(image.Pixels, image.Width, image.Height, ColorComponents.RedGreenBlue, stream, quality);
+        new ImageWriter().WriteJpg(image.Pixels.ToArray(), image.Width, image.Height, ColorComponents.RedGreenBlue, stream, quality);
     }
 
     // Burns "#1 2:15" in the pixel font (3x scale) on a dark plate.

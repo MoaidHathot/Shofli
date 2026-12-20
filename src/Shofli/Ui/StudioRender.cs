@@ -6,12 +6,12 @@ namespace Shofli.Ui;
 internal sealed partial class ShofliUi
 {
     private int evidenceScroll, evidenceOverflow;
-    private (WatchResult Result, int Width, string Theme, string? Waiting, List<StyledLine> Lines)? chatCache;
+    private (WatchResult Result, int Width, Theme Theme, string? Waiting, List<StyledLine> Lines)? chatCache;
 
     private List<StyledLine> ChatLines(WatchResult result, int width, Theme theme)
     {
         if (chatCache is { } prior && ReferenceEquals(prior.Result, result) && prior.Width == width &&
-            prior.Theme == theme.Name && prior.Waiting == questionInFlight) return prior.Lines;
+            prior.Theme == theme && prior.Waiting == QuestionInFlight) return prior.Lines;
         var lines = new List<StyledLine>();
         void Chat(string who, string text, Rgb color)
         {
@@ -24,19 +24,19 @@ internal sealed partial class ShofliUi
         foreach (var turn in result.Conversation)
         {
             Chat("YOU", turn.Question, theme.Accent);
-            Chat($"SHOFLI · {DisplayText.Sanitize(turn.Confidence)} confidence · {DisplayText.Sanitize(turn.Basis)}", turn.Answer, theme.Primary);
+            Chat($"SHOFLI {Separator} {DisplayText.Sanitize(turn.Confidence)} confidence {Separator} {DisplayText.Sanitize(turn.Basis)}", turn.Answer, theme.Primary);
         }
-        if (questionInFlight is not null) Chat("YOU", questionInFlight, theme.Accent);
-        chatCache = (result, width, theme.Name, questionInFlight, lines);
+        if (QuestionInFlight is { } draft) Chat("YOU", draft, theme.Accent);
+        chatCache = (result, width, theme, QuestionInFlight, lines);
         return lines;
     }
 
-    private void StudioRender(Canvas c, Theme theme, bool native)
+    private void StudioRender(Canvas c, Theme theme, ImageProtocol? protocol)
     {
         c.Dim(c.Bounds, 0.72);
         c.Images.Clear();
         c.Hotspots.Clear();
-        context.NativeImages = native;
+        context.Protocol = protocol;
         var (title, sub, keys) = panel switch
         {
             Panel.Settings => ("CONTROL ROOM", "The knobs are yours. The popcorn is mine.", "Tab page   ↑↓ move   ←→ change   Enter edit   Esc done"),
@@ -73,21 +73,21 @@ internal sealed partial class ShofliUi
         var w = inner.Width;
         var bottom = inner.Bottom - 2;
         void Line(int at, string text, Rgb color, CellStyle style = CellStyle.None) =>
-            c.Text(x, at, DisplayText.Truncate(DisplayText.Sanitize(text), w), color, style, maxWidth: w);
+            c.Text(x, at, DisplayText.Truncate(DisplayText.Sanitize(text), w, c.Ascii), color, style, maxWidth: w);
         void Button(int left, int row, string text, string id, int index = -1, bool active = false)
         {
             var hot = context.Hovered(id, index);
             var color = hot ? theme.Accent : theme.Primary;
-            var n = c.Text(left, row, $" {text} ", active || hot ? theme.Background : color, CellStyle.Bold,
+            var n = c.Text(left, row, $" {Widgets.Chrome(c, text)} ", active || hot ? theme.Background : color, CellStyle.Bold,
                 maxWidth: inner.Right - left, background: active || hot ? color : Rgb.Lerp(paper, color, .1));
-            c.Hotspots.Add(new Hotspot(new Rect(left, row, n, 1), id, index));
+            c.Register(new Rect(left, row, n, 1), id, index);
         }
-        if (w < 20 || height < 10) { Line(y, "Widen me · Esc", theme.Primary); return; }
+        if (w < 20 || height < 10) { Line(y, $"Widen me {Separator} Esc", theme.Primary); return; }
         Line(y, title, theme.Primary, CellStyle.Bold);
-        Button(inner.Right - 7, y++, "Esc ×", "close");
+        Button(inner.Right - 7, y++, c.Ascii ? "Esc x" : "Esc ×", "close");
         if (height >= 18) Line(y++, sub, theme.Secondary, CellStyle.Italic);
         Widgets.Rule(c, x, y++, w, theme, state.Time, paper);
-        Line(inner.Bottom - 1, editing is null ? keys : "Enter apply   Esc cancel   Ctrl+U clear", theme.Accent, CellStyle.Bold);
+        Line(inner.Bottom - 1, editing is null ? Widgets.Chrome(c, keys) : "Enter apply   Esc cancel   Ctrl+U clear", theme.Accent, CellStyle.Bold);
         if (panelMessage is { } message) Line(bottom, message, theme.Warning);
         else if (working is { } status && panel != Panel.Revisit) Line(bottom, $"{Widgets.Spin(state.Time, c.Ascii)} {status}", theme.Primary);
         c.PushClip(new Rect(x, y, w, Math.Max(1, bottom - y)));
@@ -105,15 +105,15 @@ internal sealed partial class ShofliUi
                 if (hot || context.Hovered("row", i)) c.Fill(x, row, w, stride, Rgb.Lerp(paper, theme.Primary, hot ? .16 : .07));
                 if (hot) c.Set(x, row, c.Ascii ? '>' : '▶', theme.Primary);
                 c.Text(x + 2, row, DisplayText.Sanitize(key), hot ? theme.Primary : theme.Muted, CellStyle.Bold, maxWidth: keyWidth - 2);
-                c.Text(x + keyWidth, row, DisplayText.Truncate(DisplayText.Sanitize(text), w - keyWidth - 1),
+                c.Text(x + keyWidth, row, DisplayText.Truncate(DisplayText.Sanitize(text), w - keyWidth - 1, c.Ascii),
                     hot ? theme.Text : theme.Text.Scale(.8), hot ? CellStyle.Bold : CellStyle.None, maxWidth: w - keyWidth - 1);
                 if (detail is not null && stride > 1) c.Text(x + 2, row + 1, DisplayText.Sanitize(detail), theme.Muted, maxWidth: w - 3);
-                c.Hotspots.Add(new Hotspot(new Rect(x, row, w, stride), "row", i));
+                c.Register(new Rect(x, row, w, stride), "row", i);
             }
         }
         void Field(int top, string label, string hint)
         {
-            Widgets.Field(c, new Rect(x, top, w, 4), label, null, entry, hint, theme, state.Time, true, false, true, "input", paper);
+            Widgets.Field(c, new Rect(x, top, w, 4), label, null, studioEditor, hint, theme, state.Time, true, false, true, "input", paper, state.Paused);
         }
         void Write(string value, Rgb color, int until)
         {
@@ -147,7 +147,7 @@ internal sealed partial class ShofliUi
                 y += height >= 18 ? 2 : 1;
                 var settings = SettingsRows();
                 var end = bottom - (editing is null ? height >= 18 ? 4 : 1 : 5);
-                Rows(settings.Count, i => (settings[i].Label, settings[i].Value.Length == 0 ? "—  default" : DisplayText.RedactHome(settings[i].Value), null), end,
+                Rows(settings.Count, i => (settings[i].Label, settings[i].Value.Length == 0 ? Widgets.Chrome(c, "—  default") : DisplayText.RedactHome(settings[i].Value), null), end,
                     (end - y) >= settings.Count * 2 ? 2 : 1);
                 if (editing is { } edit)
                 {
@@ -157,12 +157,12 @@ internal sealed partial class ShofliUi
                 else
                 {
                     y = Math.Max(y, end);
-                    Write(settings[selected].Hint, theme.Warning, bottom - 1);
+                    Write(Widgets.Chrome(c, settings[selected].Hint), theme.Warning, bottom - 1);
                     var o = state.Options;
                     var status = Pages[settingsPage] == "Terminal"
-                        ? $"Usable space: {c.Width} columns x {c.Height} rows  ·  {(native ? "Sixel" : "blocks")}"
+                        ? $"Usable space: {c.Width} columns x {c.Height} rows  ·  {protocol?.ToString() ?? "blocks"}"
                         : $"{o.Job}  ·  {o.Settings.Mode}  ·  {o.Settings.Budget(o.Frames)} frames  ·  {o.Settings.Range}  ·  {(Result is null ? "Esc to apply" : "R to rewatch")}";
-                    Line(bottom - 1, status, theme.Primary);
+                    Line(bottom - 1, Widgets.Chrome(c, status), theme.Primary);
                 }
                 break;
             case Panel.Ask:
@@ -192,7 +192,7 @@ internal sealed partial class ShofliUi
                 {
                     Rows(library.Count, i => (library[i].Watched.ToString("MMM dd"), library[i].Title,
                         (library[i].Seconds is { } at ? $"{Time.Stamp(at)}  " : "") + library[i].Excerpt), bottom - 1, 2);
-                    Line(bottom - 1, $"{selected + 1}/{library.Count} · {library[selected].Id}", theme.Primary);
+                    Line(bottom - 1, $"{selected + 1}/{library.Count} {(c.Ascii ? '.' : '·')} {library[selected].Id}", theme.Primary);
                 }
                 else if (!history && cues.Count > 0)
                 {
@@ -205,14 +205,14 @@ internal sealed partial class ShofliUi
                 break;
             case Panel.Frames:
                 if (frames.ElementAtOrDefault(selected) is not { } frame) { Line(y, "No stills here. F toggles all / smart.", theme.Muted); break; }
-                Line(y++, $"{selected + 1}/{frames.Count}    {Time.Stamp(frame.Seconds)}   ·   {frame.Reason ?? "baseline sample"}", theme.Accent, CellStyle.Bold);
+                Line(y++, $"{selected + 1}/{frames.Count}    {Time.Stamp(frame.Seconds)}   {(c.Ascii ? '.' : '·')}   {frame.Reason ?? "baseline sample"}", theme.Accent, CellStyle.Bold);
                 var area = new Rect(x, y, w, bottom - y - 3);
                 if (still is not null && area.Height > 0)
                 {
                     context.Image(c, context.FitImage(area, still), still);
                     c.Hotspots.Add(new Hotspot(area, "send"));
                 }
-                else Widgets.Center(c, area, y + Math.Max(0, area.Height / 2), loading is null ? "Still unavailable" : "Developing…", theme.Muted);
+                else Widgets.Center(c, area, y + Math.Max(0, area.Height / 2), loading is null ? "Still unavailable" : Widgets.Chrome(c, "Developing…"), theme.Muted);
                 Line(bottom - 3, ActiveVideo?.Evidence?.Transcript.FirstOrDefault(t => t.Start <= frame.Seconds && t.End >= frame.Seconds)?.Text ?? "", theme.Text);
                 Widgets.Progress(c, x, bottom - 2, w, (selected + 1.0) / frames.Count, theme, state.Time, paper);
                 Button(x, bottom - 1, "← prev", "prev");
@@ -221,7 +221,7 @@ internal sealed partial class ShofliUi
                 break;
             case Panel.Evidence:
                 var stats = ActiveVideo?.Stats ?? state.Watch?.Coverage;
-                if (stats is null) { Line(y, "Still gathering evidence…", theme.Primary); break; }
+                if (stats is null) { Line(y, Widgets.Chrome(c, "Still gathering evidence…"), theme.Primary); break; }
                 visibleRows = Math.Max(1, bottom - y);
                 c.PushClip(new Rect(x, y, w, visibleRows));
                 y -= evidenceScroll;
@@ -229,7 +229,7 @@ internal sealed partial class ShofliUi
                 {
                     var col = Math.Min(w / 2, 24);
                     c.Text(x, y, name, theme.Muted, maxWidth: col);
-                    c.Text(x + col, y++, DisplayText.Sanitize(value), theme.Text, CellStyle.Bold, maxWidth: w - col);
+                    c.Text(x + col, y++, Widgets.Chrome(c, DisplayText.Sanitize(value)), theme.Text, CellStyle.Bold, maxWidth: w - col);
                 }
                 Stat("Transcript", stats.Transcript);
                 Stat("Segments", $"{stats.Segments} · {Time.Stamp(stats.CaptionSeconds)} captioned");

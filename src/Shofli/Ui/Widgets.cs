@@ -4,6 +4,13 @@ namespace Shofli.Ui;
 
 internal static class Widgets
 {
+    // Only call on UI copy. Video titles, transcripts, questions and answers
+    // pass straight through Canvas.Text, including their original punctuation.
+    public static string Chrome(Canvas c, string label) => Chrome(c.Ascii, label);
+    public static string Chrome(bool ascii, string label) => !ascii ? label : label
+        .Replace('·', '.').Replace('—', '-').Replace('–', '-').Replace('…', '.')
+        .Replace('↑', '^').Replace('↓', 'v').Replace('←', '<').Replace('→', '>');
+
     private static readonly string Spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
     private const string Eighths = " ▏▎▍▌▋▊▉█";
 
@@ -127,41 +134,26 @@ internal static class Widgets
         c.Hotspots.Add(new Hotspot(area, id));
     }
 
-    public static void Field(Canvas c, Rect area, string label, string? hint, TextField field, string placeholder,
-        Theme theme, double time, bool focused, bool hovered, bool valid, string id, Rgb paper)
+    public static void Field(Canvas c, Rect area, string label, string? hint, Editor editor, string placeholder,
+        Theme theme, double time, bool focused, bool hovered, bool valid, string id, Rgb paper, bool steadyCaret)
     {
         var border = focused ? theme.Primary : hovered ? Rgb.Lerp(theme.Muted, theme.Primary, 0.5) : Rgb.Lerp(paper, theme.Muted, 0.6);
         if (!valid) border = theme.Danger;
-        c.Text(area.X, area.Y, label, focused ? theme.Primary : theme.Muted, CellStyle.Bold);
-        if (hint is not null && label.Length + 2 + DisplayText.Width(hint) <= area.Width)
-            c.Text(area.X + label.Length + 2, area.Y, hint, theme.Muted, CellStyle.Italic);
+        var labelWidth = c.Text(area.X, area.Y, Chrome(c, label), focused ? theme.Primary : theme.Muted, CellStyle.Bold, area.Width);
+        if (hint is not null && labelWidth + 2 + DisplayText.Width(hint) <= area.Width)
+            c.Text(area.X + labelWidth + 2, area.Y, Chrome(c, hint), theme.Muted, CellStyle.Italic);
         var box = new Rect(area.X, area.Y + 1, area.Width, 3);
         c.Box(box, border, Rgb.Lerp(paper, theme.Background, focused ? 0.55 : 0.35), focused ? BoxStyle.Heavy : BoxStyle.Rounded);
-        var inner = box.Width - 4;
-        var text = field.Text;
+        var inner = Math.Max(1, box.Width - 4);
+        var field = editor.Input;
         var x = box.X + 2;
         var y = box.Y + 1;
-        if (text.Length == 0)
-            c.Text(x, y, placeholder, Rgb.Lerp(theme.Muted, paper, 0.25), CellStyle.Italic, maxWidth: inner);
-        // Scroll horizontally so the cursor stays visible.
-        var start = Math.Max(0, field.Cursor - inner + 1);
-        var visible = text.Length > start ? text[start..] : "";
-        var rtl = Bidi.RightToLeft(visible);
-        if (rtl) x += Math.Max(0, inner - DisplayText.Width(visible));
-        c.Text(x, y, visible, theme.Text, maxWidth: inner);
-        if (focused && (time - field.ChangedAt < 0.6 || (int)(time * 2.2) % 2 == 0))
-        {
-            var prefix = DisplayText.Width(text[start..Math.Min(text.Length, field.Cursor)]);
-            var cursorX = rtl ? Math.Max(box.X + 1, box.Right - 3 - prefix) : x + prefix;
-            if (cursorX < box.Right - 1)
-            {
-                var under = field.Cursor < text.Length ? text[field.Cursor] : ' ';
-                c.Set(cursorX, y, under, theme.Background, theme.Primary);
-            }
-        }
-        if (start > 0)
-            c.Set(box.X + 1, y, c.Ascii ? '<' : '‹', theme.Muted);
-        c.Hotspots.Add(new Hotspot(new Rect(box.X, area.Y, box.Width, 4), id, start));
+        if (field.IsEmpty)
+            c.Text(x, y, Chrome(c, placeholder), Rgb.Lerp(theme.Muted, paper, 0.25), CellStyle.Italic, maxWidth: inner);
+        // There is no next blink to make a hidden caret visible while motion is paused.
+        var cursor = focused && (steadyCaret || time - field.ChangedAt < 0.6 || (int)(time * 2.2) % 2 == 0);
+        editor.Draw(c, new Rect(x, y, inner, 1), theme, cursor);
+        c.Register(new Rect(box.X, area.Y, box.Width, 4), id);
     }
 
     // value: 0..1, or null for an indeterminate sweep.
@@ -225,7 +217,7 @@ internal static class Widgets
             return;
         var fill = Rgb.Lerp(paper, theme.Surface, 0.7);
         c.Box(area, Rgb.Lerp(fill, theme.Primary, 0.6), fill);
-        var shown = text[..(int)Math.Ceiling(text.Length * Math.Clamp(reveal, 0, 1))];
+        var shown = reveal >= 1 ? text : DisplayText.Prefix(text, (int)Math.Ceiling(DisplayText.Width(text) * reveal));
         var lines = DisplayText.Wrap(shown, area.Width - 4);
         for (var i = 0; i < lines.Count && i < area.Height - 2; i++)
             c.Text(area.X + 2, area.Y + 1 + i, lines[i], theme.Text, CellStyle.Italic);
@@ -247,7 +239,7 @@ internal static class Widgets
             var needed = key.Length + action.Length + 3;
             if (cursor + needed > x + width - badge.Length - 4)
                 break;
-            c.Text(cursor, y, key, theme.Text, CellStyle.Bold);
+            c.Text(cursor, y, Chrome(c, key), theme.Text, CellStyle.Bold);
             c.Text(cursor + key.Length + 1, y, action, theme.Muted);
             cursor += needed;
         }

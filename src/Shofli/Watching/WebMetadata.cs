@@ -62,7 +62,7 @@ internal sealed class WebMetadata : IDisposable
                 if (!response.IsSuccessStatusCode)
                     continue;
                 var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-                if (RgbImage.TryDecode(bytes) is { Width: >= 200 } image)
+                if (StbImage.TryDecode(bytes) is { Width: >= 200 } image)
                     return image;
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException

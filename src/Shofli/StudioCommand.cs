@@ -52,9 +52,10 @@ internal static partial class ShofliApp
         var settings = result.Settings with { Revisit = options.Settings.Revisit, SaveHistory = result.Settings.SaveHistory && options.Settings.SaveHistory,
             Language = options.Settings.Language == "auto" ? result.Settings.Language : options.Settings.Language,
             Style = options.Settings.Style == "classic" ? result.Settings.Style : options.Settings.Style };
-        var replay = new ReplayRunner(Request(options with { Settings = settings }, result.Source, question).Replay);
+        var replay = service.Replay(Request(options with { Settings = settings }, result.Source, question).Replay);
         await using var analyst = service.Analyst(options.Model, options.Effort);
         var answered = await FollowUp.AskAsync(result, question, replay, analyst, confirm, activity, token);
+        token.ThrowIfCancellationRequested();
         return await WatchLibrary.FinishAsync(answered with { Settings = settings }, options.Output, token);
     }
 

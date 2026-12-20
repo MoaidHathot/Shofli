@@ -99,7 +99,7 @@ internal static class WatchScene
     }
 
     // The TV plays whatever has been seen so far, hopping between frames.
-    private static Imaging.RgbImage? ScreenImage(WatchView watch, double time)
+    private static RgbImage? ScreenImage(WatchView watch, double time)
     {
         if (watch.Frames.Count == 0)
             return watch.Thumbnail;
@@ -145,12 +145,12 @@ internal static class WatchScene
                 StageStatus.Warning => stage.Detail ?? "",
                 _ => ""
             };
-            c.Text(area.Right - right.Length, y, right, stage.Status is StageStatus.Active or StageStatus.Warning ? color : theme.Muted);
+            c.Text(area.Right - DisplayText.Width(right), y, right, stage.Status is StageStatus.Active or StageStatus.Warning ? color : theme.Muted);
             if (stage.Status == StageStatus.Active && stage.Detail is { } detail && y + 1 < area.Bottom && i == rows - 1)
                 c.Text(area.X + 2, y + 1, detail, theme.Muted, CellStyle.Italic, maxWidth: area.Width - 2);
         }
         if (watch.Active is { } current && current.Detail is { } note && area.Width > 20)
-            c.Text(area.X + 17, area.Y, Ellipsize(note, area.Width - 17), theme.Muted, CellStyle.Italic);
+            c.Text(area.X + 17, area.Y, DisplayText.Truncate(note, area.Width - 17, c.Ascii), theme.Muted, CellStyle.Italic);
     }
 
     public static void VideoCard(Canvas c, SceneContext ctx, Rect area, WatchView watch)
@@ -188,7 +188,7 @@ internal static class WatchScene
         {
             var used = c.Text(tx, y, channel, theme.Primary, CellStyle.Bold, maxWidth: tw);
             if (video.Followers is not null)
-                c.Text(tx + used + 1, y, $"· {Time.Count(video.Followers)} subscribers", theme.Muted, maxWidth: tw - used - 1);
+                c.Text(tx + used + 1, y, $"{(c.Ascii ? '.' : '·')} {Time.Count(video.Followers)} subscribers", theme.Muted, maxWidth: tw - used - 1);
             y++;
         }
         var stats = new List<string>();
@@ -228,9 +228,10 @@ internal static class WatchScene
             foreach (var tag in video.Tags.Take(8))
             {
                 var text = "#" + tag.Replace(" ", "");
-                if (tagX + text.Length + 2 > inner.Right) break;
+                int cells = DisplayText.Width(text);
+                if (tagX + cells + 2 > inner.Right) break;
                 Widgets.Badge(c, tagX, tagY, text, theme.Spectrum(tagX * 0.013), paper, 0.1);
-                tagX += text.Length + 3;
+                tagX += cells + 3;
             }
         }
     }
@@ -255,7 +256,7 @@ internal static class WatchScene
             return;
         c.Text(area.X, area.Y, "F R A M E S", theme.Muted);
         var count = watch.Frames.Count;
-        var status = watch.Coverage is { } stats ? stats.Line : count == 0 ? "nothing yet - patience, popcorn" : $"{watch.FrameCount} so far";
+        var status = watch.Coverage is { } stats ? Widgets.Chrome(c, stats.Line) : count == 0 ? "nothing yet - patience, popcorn" : $"{watch.FrameCount} so far";
         c.Hotspots.Add(new Hotspot(new Rect(area.X, area.Y, area.Width, 1), "evidence"));
         c.Text(area.X + 13, area.Y, status, count == 0 ? theme.Muted : theme.Text, CellStyle.Italic, maxWidth: area.Width - 13);
         var thumbHeight = Math.Max(2, area.Height - 3);
@@ -309,7 +310,7 @@ internal static class WatchScene
             var color = notice ? theme.Warning : agent ? (line.Strong ? theme.Accent : theme.Secondary) : theme.Muted;
             var prefix = notice ? "!" : agent ? (line.Strong ? ">" : "~") : (c.Ascii ? "-" : "›");
             c.Text(area.X, y, prefix, color, CellStyle.Bold);
-            c.Text(area.X + 2, y, Ellipsize(line.Text, area.Width - 2), Rgb.Lerp(color, theme.Text, fresh * 0.6),
+            c.Text(area.X + 2, y, DisplayText.Truncate(line.Text, area.Width - 2, c.Ascii), Rgb.Lerp(color, theme.Text, fresh * 0.6),
                 agent && !line.Strong ? CellStyle.Italic : CellStyle.None);
         }
     }
@@ -337,6 +338,4 @@ internal static class WatchScene
         Stages(c, new Rect(x, y, width, Math.Max(3, card.Bottom - 3 - y)), watch, theme, ctx.Time, paper);
         Overall(c, new Rect(x, card.Bottom - 2, width, 1), watch, theme, ctx.Time, paper);
     }
-
-    public static string Ellipsize(string text, int width) => DisplayText.Truncate(text, Math.Max(0, width));
 }

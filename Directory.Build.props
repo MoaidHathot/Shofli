@@ -7,5 +7,22 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- The sibling projects are deliberately outside Shofli.slnx. Preserve
+         -c Release instead of letting MSBuild fall back to their Debug default. -->
+    <ShouldUnsetParentConfigurationAndPlatform Condition="'$(UseMasrahSource)' == 'true'">false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
+  <!-- Apply the same reference metadata to the app and test host; implicit
+       transitive references would otherwise drop the configuration again. -->
+  <ItemGroup Condition="'$(UseMasrahSource)' == 'true'">
+    <ProjectReference Include="$(MSBuildThisFileDirectory)../Masrah/src/Masrah/Masrah.csproj;
+                               $(MSBuildThisFileDirectory)../Masrah/src/Masrah.Globalization/Masrah.Globalization.csproj;
+                               $(MSBuildThisFileDirectory)../Masrah/src/Masrah.Imaging.Stb/Masrah.Imaging.Stb.csproj"
+                      AdditionalProperties="ShouldUnsetParentConfigurationAndPlatform=false" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Masrah" />
+    <Using Include="Masrah.Globalization.Bidi" Alias="Bidi" />
+    <Using Include="Masrah.Globalization.TextRun" Alias="Span" />
+    <Using Include="Masrah.Imaging.Stb" />
+  </ItemGroup>
 </Project>

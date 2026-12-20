@@ -81,14 +81,14 @@ internal sealed partial class ShofliUi
                 Toggle("Watch history", s.SaveHistory, "Keep reports, questions and searchable text in the local library. Replay still saves artifacts.", v => Set(s with { SaveHistory = v }));
                 break;
             case 3:
-                rows.Add(new("Theme", Theme.All[state.ThemeIndex].Name, "Change the entire vibe. F4 works too.", _ => state.NextTheme()));
+                rows.Add(new("Theme", SelectedTheme.Name, "Change the entire vibe. F4 works too.", _ => state.NextTheme()));
                 Toggle("Motion", !state.Paused, "Pause the animation without stopping the analysis.", v => { state.Paused = !v; state.Options = o with { NoMotion = !v }; });
                 Toggle("ASCII art", ascii, "Simplify the decorations for older terminals.", v => { ascii = v; state.Options = o with { Ascii = v }; });
                 Choice("Images", o.Image, "Choose terminal graphics automatically, force Sixel or use blocks.", ["auto", "blocks", "sixel"], v => state.Options = o with { Image = v });
                 Choice("Palette", o.Color, "Change the number of colors in the TUI.", ["auto", "truecolor", "256", "16", "none"], v => state.Options = o with { Color = v });
                 Edit("Frames / sec", o.Fps.ToString(), "Animation rate, 10–60 fps. This doesn't change video sampling.", v => state.Options = o with { Fps = Number(v, 10, 60) });
                 Toggle("Mouse", !o.NoMouse, "Enable clicks and wheel input. F5 still works when disabled.", v => state.Options = o with { NoMouse = !v });
-                Edit("Cell pixels", o.CellSize is { } cell ? $"{cell.Width}x{cell.Height}" : null, "Sixel cell size, e.g. 10x20. Clear for auto.", v => state.Options = o with { CellSize = v == "" ? null : Terminal.CellPixels.TryParse(v, out var size) ? size : throw new ArgumentException("Use width x height, e.g. 10x20.") });
+                Edit("Cell pixels", o.CellSize is { } cell ? $"{cell.Width}x{cell.Height}" : null, "Sixel cell size, e.g. 10x20. Clear for auto.", v => state.Options = o with { CellSize = v == "" ? null : CellPixels.TryParse(v, out var size) ? size : throw new ArgumentException("Use width x height, e.g. 10x20.") });
                 break;
             case 4:
                 Edit("Replay package", o.Replay, "The dotnet tool package to run. Clear to reset to the pinned version.", v => state.Options = o with { Replay = NullIfEmpty(v) ?? AppOptions.DefaultReplay });

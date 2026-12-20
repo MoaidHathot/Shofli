@@ -1,4 +1,3 @@
-using Shofli.Terminal;
 using Shofli.Watching;
 
 namespace Shofli.Ui;
@@ -35,7 +34,7 @@ internal sealed partial class ShofliUi
                 break;
             case Panel.Actions: Actions()[selected].Run(); break;
             case Panel.Export: Export(); break;
-            case Panel.Ask: Ask(entry.Text.Trim()); break;
+            case Panel.Ask: Ask(entry.Text); break;
             case Panel.History when library.ElementAtOrDefault(selected) is { } hit: Resume(hit.Id, hit); break;
             case Panel.Transcript when cues.ElementAtOrDefault(selected) is { } cue: Jump(cue.Start); break;
             case Panel.Frames when frames.ElementAtOrDefault(selected) is { } frame: Jump(frame.Seconds); break;
@@ -55,6 +54,7 @@ internal sealed partial class ShofliUi
 
     private void StudioInput(InputEvent input)
     {
+        if (input is KeyInput { Kind: KeyEventKind.Release }) return;
         if (input is MouseInput m)
         {
             if (state.Options.NoMouse || lastCanvas is null) return;
@@ -64,8 +64,8 @@ internal sealed partial class ShofliUi
                 MoveStudio(m.Kind == MouseKind.WheelUp ? -1 : 1);
             if (m.Kind != MouseKind.Press || m.Button != 0) return;
             if (id == "close") StudioInput(new KeyInput(ConsoleKey.Escape, '\0', 0));
-            else if (id == "input") entry.MoveTo(index + Math.Max(0, m.X - ColumnOfField("input")));
-            else if (id == "yes" || id == "no") Decide(id == "yes");
+            else if (id == "input") studioEditor.PlaceCursor(m.X);
+            else if (id == "no" || id == "yes" && m.Modifiers == 0) Decide(id == "yes");
             else if (id == "apply") EditDone();
             else if (editing is null && !Busy)
             {
@@ -84,14 +84,15 @@ internal sealed partial class ShofliUi
         }
         if (panel == Panel.Revisit)
         {
-            if (input is KeyInput { Key: ConsoleKey.Y }) Decide(true);
+            if (input is KeyInput { Key: ConsoleKey.Y, Kind: KeyEventKind.Press, Control: false, Alt: false } confirm &&
+                (confirm.Flags & (KeyFlags.Control | KeyFlags.Alt | KeyFlags.Meta | KeyFlags.Hyper | KeyFlags.Super)) == 0) Decide(true);
             if (input is KeyInput { Key: ConsoleKey.N or ConsoleKey.Escape or ConsoleKey.Enter }) Decide(false);
             return;
         }
         if (input is KeyInput { Key: ConsoleKey.Escape })
         {
             if (editing is not null) { editing = null; panelMessage = null; return; }
-            if (Busy && panel == Panel.Ask) { entry.Set(questionInFlight); CancelWork(); panelMessage = "Cut! Question cancelled."; return; }
+            if (Busy && panel == Panel.Ask) { CancelWork(restoreDraft: true); panelMessage = "Cut! Question cancelled."; return; }
             if (panel == Panel.Settings && !ValidSettings()) { panelMessage = state.IntakeError; return; }
             Open(Panel.Closed);
             return;
