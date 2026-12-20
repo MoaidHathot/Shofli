@@ -7,14 +7,19 @@ namespace Shofli.Ui;
 internal enum Mood { Idle, Eager, Tuning, Watching, Thinking, Done, Error }
 
 // Shofli's mascot: a little critter glued to its CRT, drawn procedurally with
-// anti-aliased shapes on a 2x4-subpixel surface, lit by whatever is on the TV.
+// anti-aliased shapes, lit by whatever is on the TV. The same drawing can be
+// sampled at 2x4 per cell or directly at the terminal's physical resolution.
 internal sealed class Avatar
 {
     private const float VirtualWidth = 64;
     private const float VirtualHeight = 52;
+    private const float ShadesDuration = .75f, TossPeriod = 2.6f, TossDuration = .65f;
+    private const int PortraitPixelsPerSecond = 600_000;
     private static readonly Vector3 White = new(0.97f, 0.97f, 1f);
-    private PixelSurface? surface;
-    private Sketch? sketch;
+    private Sketch? cells, pixels;
+    private RgbImage? portrait;
+    private (Theme Theme, RgbImage? Screen) portraitSource;
+    private (int Fps, long Tick) lastPose;
     private Vector2 look;
     private double previous;
     private RgbImage? lastScreen;
@@ -37,16 +42,59 @@ internal sealed class Avatar
 
     public void Jump(double time) => JumpAt = time;
 
+    private static Sketch Buffer(ref Sketch? buffer, int columns, int rows)
+    {
+        if (buffer is null || buffer.Surface.Columns != columns || buffer.Surface.Rows != rows)
+            buffer = new Sketch(new PixelSurface(columns, rows));
+        return buffer;
+    }
+
     public void Draw(Canvas canvas, Rect area, Theme theme, double time, Rgb paper)
     {
-        if (area.Width < 6 || area.Height < 4)
-            return;
-        if (surface is null || surface.Columns != area.Width || surface.Rows != area.Height)
+        if (area.Width < 6 || area.Height < 4) return;
+        var s = Buffer(ref cells, area.Width, area.Height);
+        Paint(s, s.Width, s.Height, theme, time, paper);
+        s.Surface.Present(canvas, area.X, area.Y, paper);
+    }
+
+    public void DrawVerdict(Canvas canvas, Rect area, SceneContext ctx)
+    {
+        if (area.Width < 6 || area.Height < 4) return;
+        var cell = ctx.ImagePixels;
+        int width = area.Width * cell.Width, height = area.Height * cell.Height;
+        if (ctx.Protocol != ImageProtocol.Sixel || canvas.Ascii || canvas.Monochrome ||
+            !cell.IsValid || width > ImageGeometry.SixelLimit || height > ImageGeometry.SixelLimit ||
+            area.Intersect(canvas.Clip) != area)
         {
-            surface = new PixelSurface(area.Width, area.Height);
-            sketch = new Sketch(surface);
+            Draw(canvas, area, ctx.Theme, ctx.Time, ctx.Paper);
+            return;
         }
-        var s = sketch!;
+
+        // A Sixel packet is a full bitmap. Bound the mascot's update rate separately
+        // from text/input, and retain the very same image for paused/unchanged frames.
+        bool moving = ctx.Time - MoodSince < ShadesDuration || (float)ctx.Time % TossPeriod < TossDuration;
+        int fps = ctx.Snapshot ? 0 : Math.Clamp(PortraitPixelsPerSecond / (width * height), 1, moving ? 12 : 4);
+        var pose = (fps, (long)(ctx.Time * fps));
+        // Let the newly selected still go first. An incidental animation tick can
+        // wait one turn instead of putting a second bitmap in front of navigation.
+        bool navigating = !ctx.Snapshot && ctx.State.MomentChangedAt > 0 && ctx.State.MomentChangedAt == ctx.Time;
+        if (portrait is null || portrait.Width != width || portrait.Height != height ||
+            portraitSource != (ctx.Theme, Screen) || (!navigating && lastPose != pose))
+        {
+            // A cell-backed sketch is padded to whole 2x4 groups. Use the real raster
+            // dimensions for the composition and discard just the padding on capture.
+            var s = Buffer(ref pixels, (width + 1) / 2, (height + 3) / 4);
+            Paint(s, width, height, ctx.Theme, ctx.Time, ctx.Paper);
+            portrait = RgbImage.FromSurface(s.Surface, new Rect(0, 0, width, height));
+            portraitSource = (ctx.Theme, Screen);
+            lastPose = pose;
+        }
+        ctx.Image(canvas, area, portrait);
+    }
+
+    private void Paint(Sketch s, int width, int height, Theme theme, double time, Rgb paper)
+    {
+        var surface = s.Surface;
         var t = (float)time;
         var dt = (float)Math.Clamp(time - previous, 0, 0.1);
         previous = time;
@@ -56,9 +104,9 @@ internal sealed class Avatar
             screenChangedAt = time;
         }
 
-        var scale = MathF.Min(surface.Width / VirtualWidth, surface.Height / VirtualHeight);
-        var ox = (surface.Width - VirtualWidth * scale) / 2;
-        var oy = (surface.Height - VirtualHeight * scale) / 2;
+        var scale = MathF.Min(width / VirtualWidth, height / VirtualHeight);
+        var ox = (width - VirtualWidth * scale) / 2;
+        var oy = (height - VirtualHeight * scale) / 2;
         float X(float v) => ox + v * scale;
         float Y(float v) => oy + v * scale;
         float L(float v) => v * scale;
@@ -70,12 +118,11 @@ internal sealed class Avatar
         var background = paper.ToVector();
 
         // Backdrop: soft vertical falloff, twinkles and a floor.
-        for (var py = 0; py < surface.Height; py++)
+        for (var py = 0; py < height; py++)
         {
-            var v = py / (float)surface.Height;
+            var v = py / (float)height;
             var row = background * (1.06f - v * 0.16f);
-            for (var px = 0; px < surface.Width; px++)
-                surface.Pixels[py * surface.Width + px] = row;
+            surface.Row(py).Fill(row);
         }
         for (var i = 0; i < 7; i++)
         {
@@ -137,7 +184,6 @@ internal sealed class Avatar
             }
             s.Ellipse(X(cx + 9), Y(cy - 9), L(1.1f), L(1.6f), new Vector3(0.6f, 0.85f, 1f), 0.9f);
         }
-        surface.Present(canvas, area.X, area.Y, paper);
     }
 
     private Vector3 DrawTelevision(Sketch s, Func<float, float> X, Func<float, float> Y, Func<float, float> L,
@@ -180,7 +226,7 @@ internal sealed class Avatar
             Vector3 color;
             if (Mood == Mood.Error)
                 color = Bars(u, v, t);
-            else if (Mood == Mood.Tuning || (picture is not null && sinceChange < 0.22f))
+            else if (Mood == Mood.Tuning || (picture is not null && Mood != Mood.Done && sinceChange < 0.22f))
                 color = new Vector3(0.12f + 0.75f * Hash(x * 7919 + y * 104729 + tick * 15485863));
             else if (picture is not null)
             {
@@ -273,7 +319,7 @@ internal sealed class Avatar
                 s.Capsule(X(cx - 1.8f), Y(my + 0.4f), X(cx + 1.6f), Y(my - 0.1f), L(0.55f), ink);
                 break;
             case Mood.Done:
-                s.Arc(X(cx), Y(my - 2.2f), L(4f), 0.15f * MathF.PI, 0.85f * MathF.PI, L(1.1f), ink);
+                s.Arc(X(cx), Y(my - 2.2f), L(4f), 0.15f * MathF.PI, 0.85f * MathF.PI, MathF.Max(1.35f, L(1.1f)), ink);
                 break;
             default:
                 s.Arc(X(cx), Y(my - 1.4f), L(Excited || Mood == Mood.Eager ? 3.1f : 2.6f), 0.2f * MathF.PI, 0.8f * MathF.PI, L(0.9f), ink);
@@ -295,12 +341,18 @@ internal sealed class Avatar
         if (Mood == Mood.Done)
         {
             // Deal with it: the shades slide down and land with a little bounce.
-            var p = Math.Clamp((t - (float)MoodSince) / 0.75f, 0, 1);
+            var p = Math.Clamp((t - (float)MoodSince) / ShadesDuration, 0, 1);
             var drop = p < 1 ? -14 * MathF.Pow(1 - p, 2) + MathF.Sin(p * MathF.PI * 3) * (1 - p) * 1.5f : 0;
             var y = ey + drop;
-            s.Capsule(X(cx - 10), Y(y - 1.6f), X(cx + 10), Y(y - 1.6f), L(0.6f), ink);
-            s.RoundRect(X(cx - 9.2f), Y(y - 2.4f), X(cx - 0.8f), Y(y + 2.6f), L(1.2f), new Vector3(0.04f, 0.04f, 0.06f));
-            s.RoundRect(X(cx + 0.8f), Y(y - 2.4f), X(cx + 9.2f), Y(y + 2.6f), L(1.2f), new Vector3(0.04f, 0.04f, 0.06f));
+            // Small block portraits average pairs of scanlines. Snap the shade edges
+            // to those pairs so the bridge and two lenses don't blur into one stripe.
+            bool small = L(1) < 1.2f;
+            float Lens(float v) => small ? MathF.Round(Y(v) / 2) * 2 : Y(v);
+            float gap = small ? 1.35f : .8f;
+            var black = new Vector3(0.04f, 0.04f, 0.06f);
+            s.Capsule(X(cx - 10), Lens(y - 1.6f), X(cx + 10), Lens(y - 1.6f), MathF.Max(.75f, L(.6f)), ink);
+            s.RoundRect(X(cx - 9.2f), Lens(y - 2.4f), X(cx - gap), Lens(y + 2.6f), L(1.2f), black);
+            s.RoundRect(X(cx + gap), Lens(y - 2.4f), X(cx + 9.2f), Lens(y + 2.6f), L(1.2f), black);
             var glint = (t * 0.7f) % 2.2f - 0.6f;
             if (glint is > 0 and < 1)
             {
@@ -321,7 +373,7 @@ internal sealed class Avatar
         }
     }
 
-    private static bool Chewing(float t) => t % 2.6f > 1.1f && t % 2.6f < 2.2f;
+    private static bool Chewing(float t) => t % TossPeriod > 1.1f && t % TossPeriod < 2.2f;
 
     private static void DrawPopcorn(Sketch s, Func<float, float> X, Func<float, float> Y, Func<float, float> L,
         float cx, float cy, float t)
@@ -340,10 +392,10 @@ internal sealed class Avatar
         for (var stripe = 0; stripe < 3; stripe++)
             s.RoundRect(X(51.2f + stripe * 3.3f), Y(top + 0.4f), X(52.9f + stripe * 3.3f), Y(top + 10.6f), L(0.5f), red);
         // Every so often a kernel arcs from the bucket into the critter's mouth.
-        var flight = t % 2.6f;
-        if (flight < 0.65f)
+        var flight = t % TossPeriod;
+        if (flight < TossDuration)
         {
-            var p = flight / 0.65f;
+            var p = flight / TossDuration;
             var kx = 55.5f + (cx - 55.5f) * p;
             var ky = top - 1.5f + (cy + 3 - (top - 1.5f)) * p - MathF.Sin(p * MathF.PI) * 8;
             s.Circle(X(kx), Y(ky), L(1.05f), cream);

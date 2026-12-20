@@ -20,10 +20,14 @@ param(
     [string] $Source,
     [ValidateSet('Shofli', 'tldw')]
     [string] $Package = 'Shofli',
-    [switch] $Full
+    [switch] $Full,
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string] $BackfillCommit
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'snapshot-contract.ps1')
+$legacy = Test-LegacyBackfill $Package $Version $BackfillCommit
 if (-not $Source) { $Source = Join-Path (Split-Path $PSScriptRoot -Parent) 'artifacts/packages' }
 $Source = (Resolve-Path $Source).Path
 $env:DOTNET_CLI_UI_LANGUAGE = 'en-US'
@@ -78,12 +82,8 @@ function Assert-SnapshotBytes([string] $Exe, [string[]] $Prefix) {
         $proc.StandardOutput.BaseStream.CopyTo($bytes)
         $proc.WaitForExit()
         if ($proc.ExitCode) { throw $errors.GetAwaiter().GetResult() }
-        $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes.ToArray())
-        if ($text.Contains("`e") -or $text.Contains("`r") -or $text.StartsWith([char]0xfeff) -or
-            !$text.EndsWith("`n") -or $text.Split("`n").Count -ne 43 -or !$text.Contains('180°C')) {
-            throw "FAIL $Exe monochrome snapshot is not 42 plain UTF-8 rows"
-        }
-        Write-Host "PASS $Exe raw monochrome output"
+        Assert-MonochromeSnapshot $bytes.ToArray() $legacy
+        Write-Host "PASS $Exe raw monochrome output (legacy backfill: $legacy)"
     } finally { $proc.Dispose(); $bytes.Dispose() }
 }
 
@@ -92,9 +92,18 @@ function Read-Entry($Archive, [string] $Path) {
     try { $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
+function Assert-BackfillSource($Archive, [string] $Id) {
+    if (!$BackfillCommit) { return }
+    $meta = ([xml](Read-Entry $Archive "$Id.nuspec")).package.metadata
+    if ($meta.id -cne $Id -or $meta.version -cne $Version -or $meta.repository.commit -cne $BackfillCommit) {
+        throw "Backfill identity or commit mismatch: $Id"
+    }
+}
+
 function Assert-RuntimeBundles {
     $pointer = [IO.Compression.ZipFile]::OpenRead((Join-Path $Source "$Package.$Version.nupkg"))
     try {
+        Assert-BackfillSource $pointer $Package
         $settings = ($pointer.Entries | Where-Object FullName -Like 'tools/*/DotnetToolSettings.xml').FullName
         $manifest = ([xml](Read-Entry $pointer $settings)).DotNetCliTool
     } finally { $pointer.Dispose() }
@@ -105,29 +114,37 @@ function Assert-RuntimeBundles {
         if ($platform.Id -cne "$Package.$rid") { throw "Wrong $rid target in $Package" }
         $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $Source "$Package.$rid.$Version.nupkg"))
         try {
+            Assert-BackfillSource $archive "$Package.$rid"
             $settings = ($archive.Entries | Where-Object FullName -Like 'tools/*/DotnetToolSettings.xml').FullName
             $target = ([xml](Read-Entry $archive $settings)).DotNetCliTool.Commands.Command
             $root = $settings.Substring(0, $settings.LastIndexOf('/'))
             if ($target.Name -cne $command -or $target.EntryPoint -notin 'shofli','shofli.exe') { throw "Wrong command in $rid" }
             $deps = (Read-Entry $archive "$root/shofli.deps.json" | ConvertFrom-Json -AsHashtable).libraries
-            $versions = foreach ($id in 'Masrah','Masrah.Globalization','Masrah.Imaging.Stb') {
-                $key = $deps.Keys | Where-Object { $_ -like "$id/*" }
-                if (!$key -or $deps[$key].type -ne 'package') { throw "Missing $id package in $rid" }
-                $key.Split('/')[1]
+            $files = @('shofli.dll','StbImageSharp.dll','StbImageWriteSharp.dll','Microsoft.Copilot.SDK.dll',"runtimes/$rid/native/runtime.node")
+            $renderer = 'legacy renderer'
+            if ($legacy) {
+                if ($deps.Keys -match '^Masrah[./]' -or $archive.GetEntry("$root/Masrah.dll")) { throw "Unexpected Masrah dependency in legacy $rid" }
+            } else {
+                $versions = foreach ($id in 'Masrah','Masrah.Globalization','Masrah.Imaging.Stb') {
+                    $key = $deps.Keys | Where-Object { $_ -like "$id/*" }
+                    if (!$key -or $deps[$key].type -ne 'package') { throw "Missing $id package in $rid" }
+                    $files += "$id.dll"
+                    $key.Split('/')[1]
+                }
+                if (@($versions | Sort-Object -Unique).Count -ne 1) { throw "Mixed Masrah versions on $rid" }
+                $renderer = "Masrah $($versions[0])"
             }
-            if (@($versions | Sort-Object -Unique).Count -ne 1) { throw "Mixed Masrah versions on $rid" }
-            foreach ($file in 'shofli.dll','Masrah.dll','Masrah.Globalization.dll','Masrah.Imaging.Stb.dll',
-                'StbImageSharp.dll','StbImageWriteSharp.dll','Microsoft.Copilot.SDK.dll',"runtimes/$rid/native/runtime.node") {
+            foreach ($file in $files) {
                 if (!$archive.GetEntry("$root/$file").Length) { throw "Missing $file on $rid" }
             }
             if ($archive.Entries.FullName -match '/(xunit|Masrah\.Testing|Shofli\.Tests)') { throw "Test files on $rid" }
-            Write-Host "PASS $command $rid runtime and Masrah $($versions[0])"
+            Write-Host "PASS $command $rid runtime and $renderer"
         } finally { $archive.Dispose() }
     }
 }
 
 $command = $Package.ToLowerInvariant()
-if ($Full) { Assert-RuntimeBundles }
+if ($Full -or $BackfillCommit) { Assert-RuntimeBundles }
 Assert-Shofli "dnx installs and runs $Package" @('--version') "Shofli $Version"
 Assert-SnapshotBytes (Get-Command dotnet).Source @('dnx', '--source', $Source, "$Package@$Version", '--yes', '--')
 $bin = [IO.Directory]::CreateTempSubdirectory('shofli-tools-').FullName
@@ -140,11 +157,13 @@ try {
     Write-Host "PASS $command runs Shofli under its own command name"
     Assert-SnapshotBytes $exe @()
     if ($Full) {
-        $report = & $exe --demo --plain --no-history 2> (Join-Path $bin 'plain.log')
+        $demo = @('--demo')
+        if (!$legacy) { $demo += '--no-history' }
+        $report = & $exe @demo --plain 2> (Join-Path $bin 'plain.log')
         if ($LASTEXITCODE -or ($report -join "`n") -notmatch '## Key moments') { throw "FAIL $command --plain" }
-        $json = & $exe --demo --json --no-history 2> (Join-Path $bin 'json.log')
+        $json = & $exe @demo --json 2> (Join-Path $bin 'json.log')
         if ($LASTEXITCODE -or !(($json -join "`n" | ConvertFrom-Json).moments.Count)) { throw "FAIL $command --json" }
-        $dnx = Invoke-Shofli @('--demo', '--json', '--no-history')
+        $dnx = Invoke-Shofli ($demo + '--json')
         if ($dnx.ExitCode -or !(($dnx.Output | ConvertFrom-Json).moments.Count)) { throw "FAIL dnx $Package --json" }
         Write-Host "PASS $command installed Markdown and JSON, dnx JSON"
     }

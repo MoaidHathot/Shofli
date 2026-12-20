@@ -90,6 +90,23 @@ Local check after `./tools/pack.ps1` (use the same version it printed):
 ./tools/smoke-test.ps1 -Version <version> -Package tldw -Source artifacts/tldw
 ```
 
+Only the verified pre-Masrah tag builds listed in `tools/snapshot-contract.ps1` used
+style resets and CRLF for monochrome snapshots. On a backfill, the workflow passes the
+verified source commit to the tldw smoke test. Both the pointer and every platform
+package must match that commit. Only those historical version/commit pairs accept
+the old text styles and CRLF. New builds and backfills of migrated releases require
+escape-free UTF-8 with LF, even if the version resembles an old release.
+
+For a **local** replay of the documented `v0.4.1` release, after verifying the run
+and its tag as above, use the original unsigned artifact (no publishing step):
+
+```powershell
+$commit = '97617af01030fdb431b4a28e5f1a849bc9a19a9c'
+gh run download 50052158352 -n packages -D artifacts/original
+./tools/pack-tldw.ps1 -Version 0.4.1 -Source artifacts/original -ExpectedCommit $commit -All
+./tools/smoke-test.ps1 -Version 0.4.1 -Package tldw -Source artifacts/tldw -BackfillCommit $commit -Full
+```
+
 ## Troubleshooting
 
 - **nuget.org rejects the key or the push (401 or 403):** the policy doesn't match the run. Check the

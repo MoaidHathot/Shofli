@@ -57,7 +57,8 @@ public sealed class SceneTests
         }
 
         var normal = RenderAt(132, 42);
-        var frame = Assert.Single(normal.Images);
+        var frameBounds = Assert.Single(normal.Hotspots, h => h.Id == "frame").Area;
+        var frame = Assert.Single(normal.Images, image => image.Bounds == frameBounds);
         var oldScroll = state.MaxScroll;
         state.Scroll = oldScroll;
         var wide = RenderAt(266, 69);

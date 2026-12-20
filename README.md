@@ -268,7 +268,13 @@ installed.
 **The frames are block art instead of photos.**
 Your terminal doesn't support Sixel, or didn't say so. Windows Terminal 1.22+, WezTerm and foot do.
 `--image sixel` forces photos, and `--cell-size 9x18` corrects their size if your terminal doesn't
-report its cell size.
+report its cell size. On the verdict screen, Sixel also draws the mascot at your font's
+pixel resolution. The portrait grows on large screens and falls back to character art with
+`--image blocks` or `--ascii`. `--no-motion` keeps the picture still.
+
+The report printed after closing the card uses the final theme and color mode, including
+changes made in F5. `--color 16` uses the standard 16 terminal colors, `--color 256` uses
+indexed colors, and redirected reports stay plain.
 
 **What's the `yt-dlp.conf` in Shofli's folder?**
 Shofli writes it to give yt-dlp the extra YouTube clients described above. yt-dlp reads it only
@@ -295,7 +301,7 @@ one LF-terminated line per row (including the last), without cursor escapes, OSC
 Unicode questions, video titles and transcripts. `--plain` and `--json` are report formats, independent
 of this screen snapshot contract. The same behavior applies to `tldw`.
 
-The normal build pins `Masrah`, `Masrah.Globalization` and `Masrah.Imaging.Stb` to `0.5.0-alpha.2`
+The normal build pins `Masrah`, `Masrah.Globalization` and `Masrah.Imaging.Stb` to `0.5.0-alpha.3`
 from NuGet.org. To develop against a sibling `Masrah` checkout, pass `-p:UseMasrahSource=true`.
 Use `dotnet test --solution Shofli.slnx -c Release -p:CopilotSkipCliDownload=true` for offline tests.
 Set `SHOFLI_TEST_CLIP` to a local MP4 (at least four seconds) to also exercise Replay and FFmpeg

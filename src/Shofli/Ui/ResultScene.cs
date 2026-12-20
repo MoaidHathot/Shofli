@@ -24,6 +24,10 @@ internal static class ResultScene
         var roomy = card.Height >= 26;
         var heroHeight = layout.Spacious && card.Height >= 33 ? 10
             : !layout.Compact && card.Height >= 31 ? 8 : card.Height >= 14 ? 3 : 1;
+        // Spend at most four spare rows on the portrait. Keep the report, selected
+        // frame and moment index at their usual sizes on shorter terminals.
+        if (heroHeight == 10)
+            heroHeight += Math.Clamp(Math.Min((inner - 120) / 16, (card.Height - 45) / 5), 0, 4);
         Hero(c, ctx, new Rect(x, card.Y + 3, inner, heroHeight), result, since, layout);
         var top = card.Y + 3 + heroHeight + 1;
         var bottom = roomy ? card.Bottom - 4 : card.Bottom - 1;
@@ -102,9 +106,11 @@ internal static class ResultScene
         }
         if (!layout.Compact)
         {
-            var avatarWidth = layout.Spacious ? 26 : 20;
-            ctx.Avatar.Draw(c, new Rect(x, area.Y, avatarWidth, area.Height), theme, ctx.Time, paper);
+            var extra = Math.Max(0, area.Height - 10);
+            var avatarWidth = layout.Spacious ? 26 + extra * 5 / 2 : 20;
+            ctx.Avatar.DrawVerdict(c, new Rect(x, area.Y, avatarWidth, area.Height), ctx);
             x += avatarWidth + 3;
+            area = area.Inset(0, extra / 2);
         }
         var titleWidth = PixelFont.Measure("TL;DW");
         PixelFont.Draw(c, x, area.Y + 1, "TL;DW", theme, ctx.Time * 0.3, since < 1.8 ? TitleEffect.Glitch : TitleEffect.Gradient,

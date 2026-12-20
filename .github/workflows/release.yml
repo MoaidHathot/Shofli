@@ -179,7 +179,11 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.validate.outputs.version }}
-        run: ./tools/smoke-test.ps1 -Version $env:VERSION -Package tldw -Source artifacts/packages
+          COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          $options = @{}
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $options.BackfillCommit = $env:COMMIT }
+          ./tools/smoke-test.ps1 -Version $env:VERSION -Package tldw -Source artifacts/packages @options
 
   publish:
     name: publish to nuget.org

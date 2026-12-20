@@ -237,56 +237,53 @@ internal static partial class ShofliApp
     // After the full-screen show, the verdict stays in your scrollback.
     private static void PrintSummary(WatchResult result, TerminalCapabilities display, Theme theme)
     {
-        bool color = display.Colors != ColorMode.None && !Console.IsOutputRedirected;
-        string Paint(string text, Rgb rgb, bool bold = false) => color
-            ? $"\x1b[{(bold ? "1;" : "")}38;2;{rgb.R};{rgb.G};{rgb.B}m{text}\x1b[0m" : text;
         var original = Console.OutputEncoding;
-        if (!Console.IsOutputRedirected)
-            Console.OutputEncoding = new UTF8Encoding(false);
         try
         {
-            int count = Math.Clamp((int)Math.Round(result.Rating / 2), 0, 5);
-            var stars = new string(display.Ascii ? '*' : '★', count) + new string(display.Ascii ? '.' : '☆', 5 - count);
-            var ink = theme.Background;
-            var bg = theme.Primary;
-            var badge = color ? $"\x1b[1;38;2;{ink.R};{ink.G};{ink.B};48;2;{bg.R};{bg.G};{bg.B}m SHOFLI \x1b[0m" : "[SHOFLI]";
-            Console.WriteLine();
-            Console.WriteLine($"{badge} {Paint("TL;DW", theme.Primary, true)}  {Paint(stars, theme.Warning)} {Paint($"{result.Rating:0.#}/10", theme.Warning, true)}");
-            var verdict = DisplayText.Sanitize(result.Verdict);
-            Console.WriteLine(Paint(display.Ascii ? $"\"{verdict}\"" : $"\u201C{verdict}\u201D", theme.Text, true));
-            var video = result.Video;
-            Console.WriteLine(Paint(string.Join(display.Ascii ? " | " : "  ·  ", new[] { video.Title, video.Channel, video.DurationSeconds is { } d ? Time.Stamp(d) : null }
-                .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => DisplayText.Sanitize(s))), theme.Muted));
-            Console.WriteLine();
-            if (!string.IsNullOrWhiteSpace(result.TlDr))
-                Console.WriteLine(Paint(DisplayText.Sanitize(result.TlDr), theme.Text));
-            if (result.Question is { } question)
-            {
-                Console.WriteLine();
-                Console.WriteLine($"{Paint("Q:", theme.Accent, true)} {DisplayText.Sanitize(question)}");
-                Console.WriteLine($"{Paint("A:", theme.Primary, true)} {DisplayText.Sanitize(Markdown.Plain(result.Answer ?? "(no answer)"), keepNewLines: true).Trim()}");
-            }
-            if (result.Moments.Count > 0)
-            {
-                Console.WriteLine();
-                Console.WriteLine(Paint("Key moments", theme.Secondary, true));
-                foreach (var moment in result.Moments)
-                    Console.WriteLine($"  {Paint(Time.Stamp(moment.Seconds).PadLeft(7), theme.Accent, true)}  {DisplayText.Sanitize(moment.Title)}  {Paint(result.Link(moment), theme.Muted)}");
-            }
-            if (result.Stats is { } stats) Console.WriteLine(Paint(Ui.Widgets.Chrome(display.Ascii, stats.Line), theme.Muted));
-            if (result.HistoryId is { } id) Console.WriteLine($"Resume: shofli resume {id}");
-            if (result.ReportPath is { } path)
-            {
-                Console.WriteLine();
-                Console.WriteLine($"{Paint("Full report:", theme.Muted)} {path}");
-            }
-            Console.WriteLine();
+            Console.OutputEncoding = new UTF8Encoding(false);
+            WriteSummary(Console.Out, result, display, theme, Console.IsOutputRedirected);
         }
-        finally
+        finally { Console.OutputEncoding = original; }
+    }
+
+    internal static void WriteSummary(TextWriter output, WatchResult result, TerminalCapabilities display, Theme theme, bool redirected)
+    {
+        var ansi = new AnsiText(display, redirected);
+        string Paint(string text, Rgb rgb, bool bold = false) => ansi.Style(text, rgb, bold ? CellStyle.Bold : CellStyle.None);
+        int count = Math.Clamp((int)Math.Round(result.Rating / 2), 0, 5);
+        var stars = new string(display.Ascii ? '*' : '★', count) + new string(display.Ascii ? '.' : '☆', 5 - count);
+        var badge = ansi.Colors == ColorMode.None ? "[SHOFLI]" : ansi.Style(" SHOFLI ", theme.Background, CellStyle.Bold, theme.Primary);
+        output.WriteLine();
+        output.WriteLine($"{badge} {Paint("TL;DW", theme.Primary, true)}  {Paint(stars, theme.Warning)} {Paint($"{result.Rating:0.#}/10", theme.Warning, true)}");
+        var verdict = DisplayText.Sanitize(result.Verdict);
+        output.WriteLine(Paint(display.Ascii ? $"\"{verdict}\"" : $"\u201C{verdict}\u201D", theme.Text, true));
+        var video = result.Video;
+        output.WriteLine(Paint(string.Join(display.Ascii ? " | " : "  ·  ", new[] { video.Title, video.Channel, video.DurationSeconds is { } d ? Time.Stamp(d) : null }
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => DisplayText.Sanitize(s))), theme.Muted));
+        output.WriteLine();
+        if (!string.IsNullOrWhiteSpace(result.TlDr))
+            output.WriteLine(Paint(DisplayText.Sanitize(result.TlDr), theme.Text));
+        if (result.Question is { } question)
         {
-            if (!Console.IsOutputRedirected)
-                Console.OutputEncoding = original;
+            output.WriteLine();
+            output.WriteLine($"{Paint("Q:", theme.Accent, true)} {DisplayText.Sanitize(question)}");
+            output.WriteLine($"{Paint("A:", theme.Primary, true)} {DisplayText.Sanitize(Markdown.Plain(result.Answer ?? "(no answer)"), keepNewLines: true).Trim()}");
         }
+        if (result.Moments.Count > 0)
+        {
+            output.WriteLine();
+            output.WriteLine(Paint("Key moments", theme.Secondary, true));
+            foreach (var moment in result.Moments)
+                output.WriteLine($"  {Paint(Time.Stamp(moment.Seconds).PadLeft(7), theme.Accent, true)}  {DisplayText.Sanitize(moment.Title)}  {Paint(result.Link(moment), theme.Muted)}");
+        }
+        if (result.Stats is { } stats) output.WriteLine(Paint(Ui.Widgets.Chrome(display.Ascii, stats.Line), theme.Muted));
+        if (result.HistoryId is { } id) output.WriteLine($"Resume: shofli resume {DisplayText.Sanitize(id)}");
+        if (result.ReportPath is { } path)
+        {
+            output.WriteLine();
+            output.WriteLine($"{Paint("Full report:", theme.Muted)} {DisplayText.Sanitize(path)}");
+        }
+        output.WriteLine();
     }
 }
 

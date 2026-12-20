@@ -42,6 +42,10 @@ jobs:
         # The tests never start Copilot, so skip downloading its ~115 MB runtime.
         run: dotnet test --solution Shofli.slnx --configuration Release -p:CopilotSkipCliDownload=true
 
+      - name: Verify current and legacy backfill output contracts
+        shell: pwsh
+        run: ./tools/test-snapshot-contract.ps1
+
   smoke:
     name: smoke (${{ matrix.rid }})
     needs: test
