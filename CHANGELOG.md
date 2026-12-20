@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0]
+
+- `shofli` and `tldw` now use [Masrah](https://github.com/MoaidHathot/Masrah) for terminal rendering and input. Both commands share your existing watch history and reports.
+- The verdict mascot gets a sharper portrait on Sixel terminals and more room in large windows. When you step through moments, the selected frame takes priority over the animation.
+- `--ascii` simplifies the artwork while keeping Unicode text readable. Long Arabic and Hebrew questions scroll with the caret, and Shift+arrow keys move without silently selecting text.
+- With motion paused, theme changes take effect immediately and notices disappear on time. The final summary respects your theme and terminal color settings.
+- Cancelling a follow-up or encountering an error restores your draft. A request to revisit the video must be shown before a keypress or click can approve it.
+- `--snapshot --color none` now writes plain UTF-8 with one LF per row, without terminal escape sequences or a byte order mark.
+
 ## [0.4.1]
 
 - Shofli adapts to the terminal as you resize it. The main card now grows beyond 132 columns and 40 rows. F5 → Terminal shows the available columns and rows.
