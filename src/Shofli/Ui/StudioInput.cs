@@ -55,6 +55,7 @@ internal sealed partial class ShofliUi
     private void StudioInput(InputEvent input)
     {
         if (input is KeyInput { Kind: KeyEventKind.Release }) return;
+        if (panel == Panel.SignIn) { SignInInput(input); return; }
         if (input is MouseInput m)
         {
             if (state.Options.NoMouse || lastCanvas is null) return;

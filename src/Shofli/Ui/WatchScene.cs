@@ -52,7 +52,7 @@ internal static class WatchScene
         var paper = ctx.Paper;
         ctx.Avatar.SetMood(MoodFor(watch), time);
         ctx.Avatar.Excited = false;
-        ctx.Avatar.Screen = ScreenImage(watch, time);
+        ctx.Avatar.Screen = ctx.Snapshot ? watch.Frames.LastOrDefault()?.Image ?? watch.Thumbnail : ScreenImage(watch, time);
 
         if (layout.Compact)
         {
@@ -67,7 +67,7 @@ internal static class WatchScene
         var bottom = progressRow - 1;
         var available = bottom - top;
         var avatar = new Rect(x, top, leftWidth, Math.Min(layout.Spacious ? leftWidth * 13 / 32 : 9, Math.Max(5, available - 8)));
-        ctx.Avatar.Draw(c, avatar, theme, time, paper);
+        ctx.Avatar.Draw(c, avatar, ctx);
         var status = Status(watch, time);
         c.Set(x, avatar.Bottom + 1, Widgets.Spin(time, c.Ascii), theme.Primary);
         var statusLines = DisplayText.Wrap(status, leftWidth - 2);

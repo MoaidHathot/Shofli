@@ -1,4 +1,5 @@
 using Shofli.Rendering;
+using Shofli.Watching;
 
 namespace Shofli.Ui;
 
@@ -18,7 +19,7 @@ internal static class FailedScene
         if (!layout.Compact)
         {
             var avatar = new Rect(x, form.Y + 4, layout.SidebarWidth, layout.SidebarWidth * 13 / 32);
-            ctx.Avatar.Draw(c, avatar, theme, ctx.Time, paper);
+            ctx.Avatar.Draw(c, avatar, ctx);
             x = avatar.Right + 5;
             width = form.Right - 5 - x;
         }
@@ -72,7 +73,7 @@ internal static class FailedScene
             && (Has("not found") || Has("could not find") || Has("couldn't find") || Has("missing")))
             yield return "Zakira.Replay is missing its media tools: dotnet dnx Zakira.Replay --yes -- deps install media";
         if (Has("Copilot") || Has("GH_TOKEN") || Has("not signed in"))
-            yield return "Copilot needs a signed-in account: run `copilot` once and /login, or set GH_TOKEN.";
+            yield return CopilotHost.SignInHint;
         if (Has("start `dotnet`") || Has(" dnx"))
             yield return "Shofli runs Zakira.Replay through `dotnet dnx`; make sure the .NET 10+ SDK is on PATH.";
         yield return "shofli --doctor checks everything I need, in about ten seconds.";

@@ -33,12 +33,11 @@ internal sealed partial class ShofliUi
 
     private void StudioRender(Canvas c, Theme theme, ImageProtocol? protocol)
     {
-        c.Dim(c.Bounds, 0.72);
-        c.Images.Clear();
-        c.Hotspots.Clear();
         context.Protocol = protocol;
         var (title, sub, keys) = panel switch
         {
+            Panel.SignIn => ("GITHUB COPILOT", "Shofli includes the Copilot runtime. No CLI install needed.",
+                Busy || checkingAccount != null ? "Esc cancel" : signedIn is null ? "R recheck   Esc back" : "Y sign in   R recheck   Esc back"),
             Panel.Settings => ("CONTROL ROOM", "The knobs are yours. The popcorn is mine.", "Tab page   ↑↓ move   ←→ change   Enter edit   Esc done"),
             Panel.Revisit => ("ONE MORE LOOK?", "I have a lead. You have the remote.", "Y allow once   N / Esc stay local"),
             Panel.Ask => ("ASK SHOFLI", $"Evidence first   /   Revisit: {state.Options.Settings.Revisit}", "Enter send   ↑↓ scroll   Ctrl+F frames   Esc back"),
@@ -54,17 +53,18 @@ internal sealed partial class ShofliUi
         var width = Math.Min(c.Width - 2, panel switch
         {
             Panel.Frames or Panel.Transcript or Panel.History => c.Width,
-            Panel.Actions or Panel.Revisit => 76,
+            Panel.Actions or Panel.Revisit or Panel.SignIn => 76,
             _ => 108
         });
         var height = Math.Min(c.Height - 2, panel switch
         {
             Panel.Frames or Panel.Transcript or Panel.History or Panel.Ask => c.Height,
-            Panel.Revisit or Panel.Export => 20,
+            Panel.Revisit or Panel.Export or Panel.SignIn => 20,
             Panel.Actions => 22,
             _ => 36
         });
         var box = new Rect((c.Width - width) / 2, (c.Height - height) / 2, width, height);
+        backdrop.Apply(c, box, context.ImagePixels);
         var paper = context.Paper;
         c.Box(box, theme.Primary, paper, BoxStyle.Rounded);
         var inner = box.Inset(width >= 60 ? 3 : 1, 1);
@@ -132,6 +132,28 @@ internal sealed partial class ShofliUi
         }
         switch (panel)
         {
+            case Panel.SignIn:
+                if (checkingAccount != null) Line(y, "Checking Copilot sign-in...", theme.Text);
+                else if (Busy && deviceCode is { } code)
+                {
+                    Line(y++, "Enter this code at GitHub:", theme.Text);
+                    var url = CopilotHost.DevicePage;
+                    c.Text(x, y++, w < url.Length ? url["https://".Length..] : url, theme.Primary, CellStyle.Underline, w, link: url);
+                    Line(y++, code, theme.Accent, CellStyle.Bold);
+                    Button(x, bottom - 1, "O Open browser", "browser");
+                }
+                else if (signedIn is null)
+                {
+                    Write("Couldn't check your Copilot account. Run `shofli --doctor` for details.", theme.Warning, bottom - 1);
+                    Button(x, bottom - 1, "R Recheck", "recheck");
+                }
+                else if (!Busy)
+                {
+                    Write("This action needs GitHub Copilot. Sign in with a one-time code to continue?", theme.Text, bottom - 1);
+                    Button(x, bottom - 1, "Y Sign in", "sign-in");
+                    Button(x + 13, bottom - 1, "R Recheck", "recheck");
+                }
+                break;
             case Panel.Actions:
                 var actions = Actions();
                 Rows(actions.Count, i => (actions[i].Key, actions[i].Label, null), bottom);

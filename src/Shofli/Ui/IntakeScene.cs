@@ -15,10 +15,13 @@ internal sealed class SceneContext
     public ImageProtocol? Protocol { get; set; }
     public bool NativeImages => Protocol.HasValue;
     public CellPixels ImagePixels { get; set; } = new(10, 20);
+    public int SidebarLimit { get; set; } = 64;
     public bool Snapshot { get; set; }
     public bool Mouse { get; set; } = true;
 
     public Rgb Paper => Theme.Panel;
+    // Avoid re-encoding every photo at every intermediate color of a theme fade.
+    public Theme ArtTheme => NativeImages ? State.Palette(snapshot: true) : Theme;
     public double MomentSlide => Snapshot || State.MomentChangedAt <= 0
         ? 1 : Math.Clamp((Time - State.MomentChangedAt) / .25, 0, 1);
 
@@ -44,17 +47,16 @@ internal sealed class SceneContext
             if (area.Width > limit / ImagePixels.Width || area.Height > limit / ImagePixels.Height)
                 area = FitImage(area, image);
         }
-        c.Image(area, image, ImageFit.Cover, Paper, c.NativeImages ? .6f : 0);
+        c.Image(area, image, ImageFit.Cover, ArtTheme.Panel, c.NativeImages ? .6f : 0);
     }
 
     public bool Hovered(string id, int index = -1) => State.HoverId == id && (index < 0 || State.HoverIndex == index);
 }
 
-internal readonly record struct Layout(Rect Card, bool Spacious, bool Compact)
+internal readonly record struct Layout(Rect Card, bool Spacious, bool Compact, int SidebarWidth)
 {
     // Let the mascot grow with both axes. Keep short forms centered and readable
     // without imposing their dimensions on the workspace or its footer.
-    public int SidebarWidth => Spacious ? Math.Clamp(Math.Min(Card.Width / 4, Card.Height), 34, 64) : 26;
     public Rect Form
     {
         get
@@ -66,14 +68,16 @@ internal readonly record struct Layout(Rect Card, bool Spacious, bool Compact)
         }
     }
 
-    public static Layout For(Canvas c)
+    public static Layout For(Canvas c, int sidebarLimit)
     {
         var spacious = c.Width >= 104 && c.Height >= 34;
         var compact = c.Width < 76 || c.Height < 24;
         var x = spacious ? Math.Clamp(c.Width / 64, 2, 4) : 1;
         var y = c.Height >= 44 ? 1 : 0;
         // One blank row, the keyboard shortcuts and one trailing row below the card.
-        return new Layout(new Rect(x, y, Math.Max(1, c.Width - 2 * x), Math.Max(1, c.Height - y - 3)), spacious, compact);
+        var card = new Rect(x, y, Math.Max(1, c.Width - 2 * x), Math.Max(1, c.Height - y - 3));
+        int sidebar = spacious ? Math.Clamp(Math.Min(card.Width / 4, card.Height), 34, sidebarLimit) : 26;
+        return new Layout(card, spacious, compact, sidebar);
     }
 }
 
@@ -145,7 +149,7 @@ internal static class IntakeScene
             var avatarWidth = layout.SidebarWidth;
             var avatarHeight = Math.Min(avatarWidth * 13 / 32 + 1, Math.Max(6, rows - 6));
             var avatar = new Rect(form.X + 4, contentTop, avatarWidth, avatarHeight);
-            ctx.Avatar.Draw(c, avatar, theme, time, paper);
+            ctx.Avatar.Draw(c, avatar, ctx);
             var bubbleRows = Math.Min(layout.Spacious ? 5 : 4, contentBottom - avatar.Bottom - 1);
             var bubble = new Rect(avatar.X, avatar.Bottom + 1, avatarWidth, bubbleRows);
             if (bubbleRows >= 3)

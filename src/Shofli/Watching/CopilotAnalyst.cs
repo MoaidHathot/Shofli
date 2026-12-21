@@ -7,7 +7,7 @@ namespace Shofli.Watching;
 internal sealed record ModelInfo(string Id, string Name, IReadOnlyList<string> Efforts, string? DefaultEffort, bool Vision);
 
 // One Copilot runtime per process, shared by the model picker and the analyst.
-internal sealed class CopilotHost : IAsyncDisposable
+internal sealed partial class CopilotHost : IAsyncDisposable, ICopilotAccount
 {
     private static readonly string[] EffortOrder = ["none", "low", "medium", "high", "xhigh", "max"];
     private readonly SemaphoreSlim gate = new(1, 1);

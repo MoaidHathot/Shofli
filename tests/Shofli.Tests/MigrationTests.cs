@@ -280,7 +280,7 @@ public sealed class MigrationTests
     [InlineData("results", 132, 42, 9, 21)]
     [InlineData("results", 266, 69, 20, 40)]
     [InlineData("frames", 132, 42, 9, 21)]
-    public async Task NativePlacementsUseTheirPaperAndRetireOnOverlays(string name, int cols, int rows, int dx, int dy)
+    public async Task NativePlacementsUseTheirPaperAndStayOutsideHelp(string name, int cols, int rows, int dx, int dy)
     {
         var options = new AppOptions { Snapshot = name };
         await using var ui = new ShofliUi(new UiOptions("test") { Display = options.Display, Parameters = options }, new DemoWatchService());
@@ -309,8 +309,11 @@ public sealed class MigrationTests
         if (name == "frames") ui.Handle(new KeyInput(ConsoleKey.Escape));
         ui.Handle(new KeyInput(ConsoleKey.F1));
         var overlay = ui.Render(cols, rows, ImageProtocol.Sixel, true, writer.ImagePixels);
-        Assert.Empty(overlay.Images);
+        var help = new Rect((cols - 76) / 2, (rows - 24) / 2, 76, 24);
+        Assert.All(overlay.Images, image => Assert.True(image.Bounds.Intersect(help).IsEmpty));
+        Assert.Empty(overlay.Hotspots);
         Assert.NotEmpty(writer.Render(overlay));
+        Assert.Empty(writer.Render(ui.Render(cols, rows, ImageProtocol.Sixel, true, writer.ImagePixels)));
         Assert.Equal(0, writer.Stats.ImagesSent);
         ui.Handle(new KeyInput(ConsoleKey.F1));
         var restored = ui.Render(cols, rows, ImageProtocol.Sixel, true, writer.ImagePixels);

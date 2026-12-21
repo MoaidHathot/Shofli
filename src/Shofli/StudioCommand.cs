@@ -32,7 +32,10 @@ internal static partial class ShofliApp
             return Task.FromResult(Console.ReadLine()?.Trim().Equals("y", StringComparison.OrdinalIgnoreCase) == true);
         }
         if (options.FollowUp is { Length: > 0 } question)
+        {
+            if (options.Job == Job.Resume && service.Account is { } account) await CopilotHost.RequireSignInAsync(account, token);
             result = await AskAsync(service, result, question, options, Confirm, a => Console.Error.WriteLine(DisplayText.Sanitize(a.Text)), token);
+        }
         else if (options.Job == Job.Resume && options.Output is not null)
             result = result with { ReportPath = await ReportWriter.SaveAsync(result, options.Output, token) };
         Console.WriteLine(options.Json ? ReportWriter.Json(result) : ReportWriter.Markdown(result));

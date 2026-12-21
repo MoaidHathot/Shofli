@@ -37,6 +37,7 @@ internal sealed record AppOptions
     public CellPixels? CellSize { get; init; }
     public int Fps { get; init; } = 30;
     public bool ListModels { get; init; }
+    public bool Login { get; init; }
     public bool Doctor { get; init; }
     public bool Demo { get; init; }
     public bool Version { get; init; }
@@ -129,6 +130,7 @@ internal sealed record AppOptions
                     : throw new ArgumentException("--cell-size must look like 10x20."),
                 "--fps" => options with { Fps = Number(1, 60) },
                 "--list-models" or "--models" => options with { ListModels = true },
+                "--login" => options with { Login = true },
                 "--doctor" => options with { Doctor = true },
                 "--demo" => options with { Demo = true },
                 "--snapshot" => options with { Snapshot = OneOf("intake", "watching", "results", "failed", "settings", "ask", "transcript", "frames", "evidence", "history", "revisit") },
@@ -140,6 +142,7 @@ internal sealed record AppOptions
                 _ => Add(positional, arg, options)
             };
         }
+        if (options.Login && args.Length != 1) throw new ArgumentException("Run `shofli --login` on its own.");
         options.Settings.Validate(options.SpeechToText);
         if (positional.Count > 0 && positional[0] is "history" or "resume" or "search" or "compare" or "playlist" or "channel")
         {
@@ -192,6 +195,7 @@ internal sealed record AppOptions
           -r, --reasoning <effort>         none|low|medium|high|xhigh|max (default: xhigh; env SHOFLI_REASONING)
           -q, --question <text>            the question to answer
               --moments <5-10>             how many key moments to pick (default: 8)
+              --login                      sign in to GitHub Copilot (no separate CLI needed)
               --list-models                list your Copilot models and their reasoning efforts
 
         Eyes (Zakira.Replay):

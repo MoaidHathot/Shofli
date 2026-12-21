@@ -123,15 +123,21 @@ public sealed class VerdictTests
         {
             c.Clear(scene.Paper);
             scene.Time = frame / 60d;
-            avatar.DrawVerdict(c, c.Bounds, scene);
+            avatar.Draw(c, c.Bounds, scene);
             writer.Render(c);
             sends[frame / 60] += writer.Stats.ImagesSent;
         }
-        Assert.InRange(sends[0], 2, 12);
-        Assert.InRange(sends[1], 1, 4);
+        // Both the sunglasses drop and the settled pose should move smoothly.
+        Assert.All(sends, count => Assert.InRange(count, 10, 12));
+        var last = Assert.Single(c.Images).Image;
+        c.Clear(scene.Paper);
+        scene.Time += 2.6;
+        avatar.Draw(c, c.Bounds, scene);
+        Assert.Same(last, Assert.Single(c.Images).Image);
+        Assert.Empty(writer.Render(c));
         c.Clear(scene.Paper);
         c.Ascii = c.AsciiDecorationsOnly = true;
-        avatar.DrawVerdict(c, c.Bounds, scene);
+        avatar.Draw(c, c.Bounds, scene);
         Assert.Empty(c.Images);
         Assert.NotEmpty(c.ToPlainText().Trim());
         Assert.All(c.Cells, cell => Assert.True(cell.Glyph < 128));

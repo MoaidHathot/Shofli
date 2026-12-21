@@ -54,10 +54,12 @@ Once per machine:
 
 1. **Install the [.NET 11 SDK](https://dot.net).** Shofli runs on .NET 11, and it launches
    Zakira.Replay with `dotnet dnx`.
-2. **Sign in to GitHub Copilot.** Shofli uses the account you're already signed in to with the
-   GitHub Copilot CLI (run `copilot`, then `/login`) or the GitHub CLI (`gh auth login`), or a token
-   in `GH_TOKEN`. You don't need the Copilot CLI installed for Shofli itself: the Copilot runtime
-   ships inside Shofli's package.
+2. **Sign in to GitHub Copilot.** Run `shofli --login` (or `tldw --login`) in a terminal, then
+   enter the one-time code at [github.com/login/device](https://github.com/login/device).
+   The interactive app also offers sign-in before a watch or follow-up if needed. Press **Y**
+   to get a code, **O** to open GitHub, or **Esc** to go back. After sign-in, Shofli continues
+   your request. The Copilot SDK runtime ships with the app; neither `copilot` nor `gh` needs
+   to be installed. Existing Copilot and GitHub CLI sign-ins and `GH_TOKEN` still work.
 3. **Install the video toolchain.** Zakira.Replay needs yt-dlp and ffmpeg, and yt-dlp needs a
    JavaScript runtime (deno or node) for YouTube:
    - Windows: `dotnet dnx Zakira.Replay --yes -- deps install media` installs yt-dlp and ffmpeg.
@@ -179,6 +181,7 @@ where available; clipboard and exported text stay in logical order.
 | `--plain`, `--json` | No animation: progress goes to stderr and the report (Markdown or JSON) to stdout. |
 | `-o`, `--output <file>` | Also save the report (`.md`, `.json` or self-contained `.html`). |
 | `--theme <name>` | `matinee`, `popcorn`, `synthwave` or `noir`. |
+| `--login` | Sign in to GitHub Copilot from a terminal. Run this separately before using scripts. |
 | `--list-models` | Your Copilot models and the reasoning efforts each one supports. |
 | `--doctor` | Check everything Shofli needs (add `--json` for machine-readable results). |
 | `--demo` | The whole show with scripted data. |
@@ -268,9 +271,9 @@ installed.
 **The frames are block art instead of photos.**
 Your terminal doesn't support Sixel, or didn't say so. Windows Terminal 1.22+, WezTerm and foot do.
 `--image sixel` forces photos, and `--cell-size 9x18` corrects their size if your terminal doesn't
-report its cell size. On the verdict screen, Sixel also draws the mascot at your font's
-pixel resolution. The portrait grows on large screens and falls back to character art with
-`--image blocks` or `--ascii`. `--no-motion` keeps the picture still.
+report its cell size. Sixel also draws the mascot at your font's pixel resolution throughout
+the show. Opening Ask dims the background but keeps the exposed photos sharp. Use
+`--image blocks` or `--ascii` for character art, or `--no-motion` for a still portrait.
 
 The report printed after closing the card uses the final theme and color mode, including
 changes made in F5. `--color 16` uses the standard 16 terminal colors, `--color 256` uses
@@ -281,6 +284,7 @@ Shofli writes it to give yt-dlp the extra YouTube clients described above. yt-dl
 when Zakira.Replay runs from Shofli's folder, so your own yt-dlp setup isn't affected.
 
 **Copilot says I'm not signed in, or the model isn't available.**
+Use `shofli --login` to sign in. Plain, JSON and redirected commands never initiate a login.
 `shofli --doctor` shows which account and model Shofli found, and `shofli --list-models` shows what
 your plan offers. Pick another model with `--model`, or set `SHOFLI_MODEL`.
 

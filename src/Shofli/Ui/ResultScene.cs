@@ -108,7 +108,7 @@ internal static class ResultScene
         {
             var extra = Math.Max(0, area.Height - 10);
             var avatarWidth = layout.Spacious ? 26 + extra * 5 / 2 : 20;
-            ctx.Avatar.DrawVerdict(c, new Rect(x, area.Y, avatarWidth, area.Height), ctx);
+            ctx.Avatar.Draw(c, new Rect(x, area.Y, avatarWidth, area.Height), ctx);
             x += avatarWidth + 3;
             area = area.Inset(0, extra / 2);
         }

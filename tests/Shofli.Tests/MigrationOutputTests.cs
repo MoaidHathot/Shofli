@@ -13,7 +13,9 @@ public sealed class MigrationOutputTests : IDisposable
 
     // The unit-test build deliberately omits the Copilot runtime. Use the test
     // host's deps and runtime configuration with the real CLI entry point.
-    private async Task<byte[]> Run(params string[] args)
+    private Task<byte[]> Run(params string[] args) => RunWithExit(0, null, args);
+
+    private async Task<byte[]> RunWithExit(int expectedExit, string? errorText, params string[] args)
     {
         var host = typeof(MigrationOutputTests).Assembly.Location;
         var start = new ProcessStartInfo("dotnet")
@@ -31,8 +33,17 @@ public sealed class MigrationOutputTests : IDisposable
         using var data = new MemoryStream();
         var error = child.StandardError.ReadToEndAsync(Token);
         await Task.WhenAll(child.StandardOutput.BaseStream.CopyToAsync(data, Token), child.WaitForExitAsync(Token));
-        Assert.True(child.ExitCode == 0, await error);
+        var stderr = await error;
+        Assert.True(child.ExitCode == expectedExit, stderr);
+        if (errorText != null) Assert.Contains(errorText, stderr);
         return data.ToArray();
+    }
+
+    [Fact]
+    public async Task RedirectedLoginDoesNotStartADeviceFlowOrWriteToStdout()
+    {
+        Assert.Empty(await RunWithExit(2, "interactive terminal", "--login"));
+        Assert.Empty(await RunWithExit(2, "on its own", "--login", "--json"));
     }
 
     [Theory]

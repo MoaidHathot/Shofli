@@ -83,7 +83,7 @@ internal static class Doctor
             var status = await Within(30, client.GetStatusAsync, cancellationToken);
             checks.Add(new(step.Id, step.Label, CheckStatus.Ok, $"{status.Version} (protocol {status.ProtocolVersion})"));
 
-            step = ("copilot-auth", "Copilot sign-in", "Sign in once with the GitHub Copilot CLI (run `copilot`, then /login), or set GH_TOKEN.");
+            step = ("copilot-auth", "Copilot sign-in", CopilotHost.SignInHint);
             var auth = await Within(30, client.GetAuthStatusAsync, cancellationToken);
             if (!auth.IsAuthenticated)
             {

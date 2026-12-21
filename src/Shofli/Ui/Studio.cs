@@ -5,7 +5,7 @@ using Shofli.Watching;
 
 namespace Shofli.Ui;
 
-internal enum Panel { Closed, Actions, Settings, Ask, Revisit, Transcript, Frames, Evidence, History, Export, Doctor }
+internal enum Panel { Closed, Actions, Settings, Ask, Revisit, Transcript, Frames, Evidence, History, Export, Doctor, SignIn }
 
 internal sealed partial class ShofliUi
 {
@@ -69,6 +69,7 @@ internal sealed partial class ShofliUi
                     worker = null;
                     owner.Source.Dispose();
                     working = null;
+                    if (panel == Panel.SignIn) deviceCode = null;
                     panelMessage = DisplayText.Sanitize(ex.Message);
                     if (owner.Draft is not null) entry.Set(owner.Draft, state.Time);
                 });
@@ -162,6 +163,7 @@ internal sealed partial class ShofliUi
     {
         if (Result is not { } result || string.IsNullOrWhiteSpace(question)) return;
         startupQuestion = null;
+        if (NeedsSignIn(() => Ask(question), question)) return;
         Open(Panel.Ask);
         var config = state.Options with { Model = state.Model, Effort = state.Effort };
         Work("Checking my notes…", token => ShofliApp.AskAsync(service, result, question.Trim(), config, ConfirmAsync,

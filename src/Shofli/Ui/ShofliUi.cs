@@ -8,6 +8,7 @@ namespace Shofli.Ui;
 internal interface IWatchService
 {
     bool IsDemo { get; }
+    ICopilotAccount? Account => null;
     IAnalyst Analyst(string model, string effort) => throw new InvalidOperationException("The demo uses scripted answers.");
     ReplayRunner Replay(ReplayOptions options) => new(options);
     IWatchPipeline Create(WatchRequest request, string model, string effort);
@@ -36,6 +37,8 @@ internal sealed partial class ShofliUi : IAsyncDisposable
         [Screen.Intake] = new(), [Screen.Watching] = new(), [Screen.Results] = new(), [Screen.Failed] = new()
     };
     private readonly Confetti confetti = new();
+    private readonly ModalBackdrop backdrop = new();
+    private double? backdropTime;
     private readonly SceneContext context;
     private Channel<WatchEvent>? channel;
     private UiOperation? watchOperation;
@@ -112,6 +115,7 @@ internal sealed partial class ShofliUi : IAsyncDisposable
         StopWatching();
         if (scope is not null) pending.Add(scope.CancelAsync());
         if (models is not null) pending.Add(models);
+        if (checkingAccount is not null) pending.Add(checkingAccount);
         if (loading is not null) pending.Add(loading);
         try
         {
@@ -128,7 +132,9 @@ internal sealed partial class ShofliUi : IAsyncDisposable
         scope = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         lifetime = scope.Token;
         state.Time = 2;
-        models = LoadModelsAsync(lifetime);
+        if (service.Account is null) models = LoadModelsAsync(lifetime);
+        else if (state.Options.Job is not (Job.History or Job.Search or Job.Resume))
+            checkingAccount = CheckAccountAsync(service.Account);
         startupQuestion = state.Options.FollowUp;
         if (state.Options.Job is Job.History or Job.Search or Job.Resume)
         {
@@ -172,6 +178,7 @@ internal sealed partial class ShofliUi : IAsyncDisposable
     {
         if (state.Quit || lifetime.IsCancellationRequested) return false;
         bool dirty = state.ExpireMessages();
+        dirty |= FinishAccountCheck();
         while (channel is not null && channel.Reader.TryRead(out var watchEvent))
         {
             OnWatchEvent(watchEvent);
@@ -327,10 +334,17 @@ internal sealed partial class ShofliUi : IAsyncDisposable
     {
         if (ascii) protocol = null;
         context.ImagePixels = imagePixels ?? new CellPixels(10, 20);
-        var theme = state.Palette(snapshot);
+        context.SidebarLimit = Avatar.SidebarLimit(protocol, context.ImagePixels);
+        var behindPanel = panel != Panel.Closed || state.Help;
+        if (!behindPanel)
+        {
+            backdrop.Clear();
+            backdropTime = null;
+        }
+        var theme = state.Palette(snapshot || behindPanel);
         context.Theme = theme;
-        context.Time = state.Time;
-        context.Snapshot = snapshot || state.Paused;
+        context.Time = behindPanel && state.Screen != Screen.Watching ? (backdropTime ??= state.Time) : state.Time;
+        context.Snapshot = snapshot || state.Paused || behindPanel;
         Canvas Acquire(ref Canvas? buffer)
         {
             if (buffer?.Width != width || buffer.Height != height)
@@ -374,9 +388,9 @@ internal sealed partial class ShofliUi : IAsyncDisposable
             }
             transition = null;
         }
-        context.Protocol = !state.Help && panel == Panel.Closed ? protocol : null;
+        context.Protocol = protocol;
         RenderScreen(canvas, state.Screen);
-        if (state.Screen != Screen.Intake && panel == Panel.Closed && state.Notice is { } notice)
+        if (state.Screen != Screen.Intake && !behindPanel && state.Notice is { } notice)
             Toast(canvas, theme, notice);
         lastCanvas = canvas;
         if (state.Help)
@@ -408,8 +422,6 @@ internal sealed partial class ShofliUi : IAsyncDisposable
 
     private void Help(Canvas c, Theme theme)
     {
-        c.Dim(c.Bounds, 0.6);
-        c.Images.Clear();
         var lines = new List<(string Key, string Text)>
         {
             ("F5 / F6", "control room / watching mode"),
@@ -434,6 +446,7 @@ internal sealed partial class ShofliUi : IAsyncDisposable
         var width = Math.Min(c.Width - 4, 76);
         var height = Math.Min(c.Height - 2, lines.Count + 6);
         var area = new Rect((c.Width - width) / 2, (c.Height - height) / 2, width, height);
+        backdrop.Apply(c, area, context.ImagePixels);
         c.Box(area, theme.Primary, theme.Surface, BoxStyle.Double);
         c.Text(area.X + 2, area.Y, " THE LITTLE DETAILS ", theme.Primary, CellStyle.Bold);
         for (var i = 0; i < lines.Count && i < height - 5; i++)
@@ -646,6 +659,7 @@ internal sealed partial class ShofliUi : IAsyncDisposable
 
     private void NextModel()
     {
+        if (NeedsSignIn(() => state.Say("Signed in. Use F2 to cycle models."))) return;
         if (state.Models.Count == 0)
         {
             state.Say(models is { IsCompleted: false } ? "Still asking Copilot which models you have..." : "Couldn't list Copilot models; use --model <id>.");
@@ -819,6 +833,7 @@ internal sealed partial class ShofliUi : IAsyncDisposable
 
     private void StartWatching(VideoSource source, string? question, bool animate)
     {
+        if (NeedsSignIn(() => StartWatching(source, question, animate))) return;
         StopWatching();
         var request = ShofliApp.Request(state.Options, source, question);
         sourceIndex = 0;

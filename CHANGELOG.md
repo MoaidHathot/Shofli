@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.1]
+
+- Sign in to GitHub Copilot with `shofli --login` or `tldw --login`. The interactive app also offers sign-in before a watch or follow-up and resumes your request once you're signed in. No separate Copilot CLI installation is needed.
+- On Sixel terminals, the mascot now uses native resolution on the intake, watching, verdict and error screens. The verdict animation reuses poses for smoother motion and gives moment navigation priority.
+- Ask, Help and other dialogs keep the visible portions of photos and the mascot sharp. The background stays dimmed without resending the same images as you type.
+
 ## [0.5.0]
 
 - `shofli` and `tldw` now use [Masrah](https://github.com/MoaidHathot/Masrah) for terminal rendering and input. Both commands share your existing watch history and reports.

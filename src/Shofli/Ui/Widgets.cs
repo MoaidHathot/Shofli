@@ -19,7 +19,7 @@ internal static class Widgets
     // The card: a framed surface with accented corners, a header and a glowing rule.
     public static Layout Card(Canvas c, SceneContext ctx, string index, string title, string center)
     {
-        var layout = Layout.For(c);
+        var layout = Layout.For(c, ctx.SidebarLimit);
         var area = layout.Card;
         var theme = ctx.Theme;
         var time = ctx.Time;

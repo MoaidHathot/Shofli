@@ -48,6 +48,8 @@ internal static partial class ShofliApp
         using var web = new WebMetadata(Version);
         try
         {
+            if (options.Login)
+                return await LoginAsync(host, cancellation.Token);
             if (options.Doctor)
                 return await Doctor.RunAsync(options, host, cancellation.Token);
             if (options.ListModels)
@@ -127,6 +129,7 @@ internal static partial class ShofliApp
                 Console.Error.WriteLine(error);
                 return 2;
             }
+            if (service.Account is { } account) await CopilotHost.RequireSignInAsync(account, cancellationToken);
             var events = Channel.CreateUnbounded<WatchEvent>();
             var pipeline = Pipeline(service, Request(options, source, options.Question), options.Model, options.Effort);
             var run = Task.Run(() => pipeline.RunAsync(events.Writer, cancellationToken), cancellationToken);
@@ -182,8 +185,25 @@ internal static partial class ShofliApp
         }
     }
 
+    private static async Task<int> LoginAsync(CopilotHost host, CancellationToken token)
+    {
+        if (Console.IsInputRedirected || Console.IsOutputRedirected || Console.IsErrorRedirected)
+        {
+            Console.Error.WriteLine("Run `shofli --login` in an interactive terminal.");
+            return 2;
+        }
+        if (!await host.IsSignedInAsync(token))
+        {
+            await host.SignInAsync(code => Console.Error.WriteLine(
+                $"Visit {CopilotHost.DevicePage} and enter {code}. Waiting for GitHub (Ctrl+C cancels)…"), token);
+        }
+        Console.WriteLine("Signed in to GitHub Copilot.");
+        return 0;
+    }
+
     private static async Task<int> ListModelsAsync(CopilotHost host, CancellationToken cancellationToken)
     {
+        await CopilotHost.RequireSignInAsync(host, cancellationToken);
         var models = await host.ModelsAsync(cancellationToken);
         Console.WriteLine($"{"MODEL",-28} {"NAME",-28} {"VISION",-7} REASONING EFFORTS");
         foreach (var model in models.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase))
@@ -290,6 +310,7 @@ internal static partial class ShofliApp
 internal sealed class RealWatchService(CopilotHost host, WebMetadata web) : IWatchService
 {
     public bool IsDemo => false;
+    public ICopilotAccount Account => host;
     public IAnalyst Analyst(string model, string effort) => new CopilotAnalyst(host, model, effort);
 
     public IWatchPipeline Create(WatchRequest request, string model, string effort)

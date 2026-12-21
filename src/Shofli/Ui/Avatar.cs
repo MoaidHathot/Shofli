@@ -14,12 +14,17 @@ internal sealed class Avatar
     private const float VirtualWidth = 64;
     private const float VirtualHeight = 52;
     private const float ShadesDuration = .75f, TossPeriod = 2.6f, TossDuration = .65f;
-    private const int PortraitPixelsPerSecond = 600_000;
+    // One popcorn cycle fits in Masrah's 32-packet Sixel cache. Reusing the
+    // same RGB images lets the writer replay poses without requantizing them.
+    private const int Poses = 30;
+    private const int MaxLoopBytes = 10 * 1024 * 1024;
+    private const int MaxPixelsPerSecond = 3_000_000;
     private static readonly Vector3 White = new(0.97f, 0.97f, 1f);
     private Sketch? cells, pixels;
     private RgbImage? portrait;
-    private (Theme Theme, RgbImage? Screen) portraitSource;
-    private (int Fps, long Tick) lastPose;
+    private (Theme Theme, RgbImage? Screen, Mood Mood, bool Excited, Vector2 Focus, double Jump) portraitSource;
+    private readonly RgbImage?[] loop = new RgbImage?[Poses];
+    private long lastPose;
     private Vector2 look;
     private double previous;
     private RgbImage? lastScreen;
@@ -42,6 +47,15 @@ internal sealed class Avatar
 
     public void Jump(double time) => JumpAt = time;
 
+    // A 64-column Sixel portrait can take a whole frame to paint and encode.
+    // Budget for a 13:32 sidebar portrait before layout, including during wipes.
+    public static int SidebarLimit(ImageProtocol? protocol, CellPixels cell)
+    {
+        if (protocol != ImageProtocol.Sixel || !cell.IsValid) return 64;
+        double cells = 110_000d / (cell.Width * cell.Height);
+        return Math.Clamp((int)Math.Sqrt(cells * 32 / 13), 34, 64);
+    }
+
     private static Sketch Buffer(ref Sketch? buffer, int columns, int rows)
     {
         if (buffer is null || buffer.Surface.Columns != columns || buffer.Surface.Rows != rows)
@@ -49,15 +63,7 @@ internal sealed class Avatar
         return buffer;
     }
 
-    public void Draw(Canvas canvas, Rect area, Theme theme, double time, Rgb paper)
-    {
-        if (area.Width < 6 || area.Height < 4) return;
-        var s = Buffer(ref cells, area.Width, area.Height);
-        Paint(s, s.Width, s.Height, theme, time, paper);
-        s.Surface.Present(canvas, area.X, area.Y, paper);
-    }
-
-    public void DrawVerdict(Canvas canvas, Rect area, SceneContext ctx)
+    public void Draw(Canvas canvas, Rect area, SceneContext ctx)
     {
         if (area.Width < 6 || area.Height < 4) return;
         var cell = ctx.ImagePixels;
@@ -66,35 +72,58 @@ internal sealed class Avatar
             !cell.IsValid || width > ImageGeometry.SixelLimit || height > ImageGeometry.SixelLimit ||
             area.Intersect(canvas.Clip) != area)
         {
-            Draw(canvas, area, ctx.Theme, ctx.Time, ctx.Paper);
+            var art = Buffer(ref cells, area.Width, area.Height);
+            Paint(art, art.Width, art.Height, ctx);
+            art.Surface.Present(canvas, area.X, area.Y, ctx.Paper);
             return;
         }
 
-        // A Sixel packet is a full bitmap. Bound the mascot's update rate separately
-        // from text/input, and retain the very same image for paused/unchanged frames.
-        bool moving = ctx.Time - MoodSince < ShadesDuration || (float)ctx.Time % TossPeriod < TossDuration;
-        int fps = ctx.Snapshot ? 0 : Math.Clamp(PortraitPixelsPerSecond / (width * height), 1, moving ? 12 : 4);
-        var pose = (fps, (long)(ctx.Time * fps));
-        // Reserve the wire for new stills while the user scrubs the moment strip.
-        // Resume at the current pose, without replaying missed animation ticks.
-        if (portrait is null || portrait.Width != width || portrait.Height != height ||
-            portraitSource != (ctx.Theme, Screen) || (ctx.MomentSlide >= 1 && lastPose != pose))
+        var source = (ctx.ArtTheme, Screen, Mood, Excited, Focus, JumpAt);
+        bool sameSize = portrait?.Width == width && portrait.Height == height;
+        bool sameSource = sameSize && portraitSource == source;
+        // Deliver a burst of typing immediately instead of competing with it
+        // for the terminal stream. The GO jump still responds on the same turn.
+        var editing = (Mood is Mood.Idle or Mood.Eager) && ctx.Time - JumpAt > .55 &&
+            ctx.Time - Math.Max(ctx.State.Url.ChangedAt, ctx.State.Question.ChangedAt) < .15;
+        bool defer = !ctx.Snapshot && (editing || (Mood == Mood.Done && ctx.MomentSlide < 1));
+        // A steady cadence avoids the visible 4 fps idle / 12 fps moving jumps.
+        // Bound work for very large fonts and give navigation priority over decoration.
+        double rate = Math.Min(Poses / (double)TossPeriod, (double)MaxPixelsPerSecond / (width * height));
+        long pose = (long)(ctx.Time * rate);
+        bool due = !ctx.Snapshot && lastPose != pose;
+        if (portrait is not null && ((sameSize && defer) || (sameSource && !due)))
         {
-            // A cell-backed sketch is padded to whole 2x4 groups. Use the real raster
-            // dimensions for the composition and discard just the padding on capture.
-            var s = Buffer(ref pixels, (width + 1) / 2, (height + 3) / 4);
-            Paint(s, width, height, ctx.Theme, ctx.Time, ctx.Paper);
-            portrait = RgbImage.FromSurface(s.Surface, new Rect(0, 0, width, height));
-            portraitSource = (ctx.Theme, Screen);
-            lastPose = pose;
+            ctx.Image(canvas, area, portrait);
+            return;
         }
+        if (!sameSource) Array.Clear(loop);
+        // Only the settled verdict repeats. The other moods follow input,
+        // change expressions, or show live footage on the miniature TV.
+        bool reuse = Mood == Mood.Done && !ctx.Snapshot && ctx.Time - MoodSince >= ShadesDuration &&
+            width * height <= MaxLoopBytes / (3 * Poses);
+        int index = (int)(pose % Poses);
+        if (reuse && loop[index] is { } cached) portrait = cached;
+        else
+        {
+            var s = Buffer(ref pixels, (width + 1) / 2, (height + 3) / 4);
+            Paint(s, width, height, ctx, reuse ? index : null);
+            portrait = RgbImage.FromSurface(s.Surface, new Rect(0, 0, width, height));
+            if (reuse) loop[index] = portrait;
+        }
+        portraitSource = source;
+        lastPose = pose;
         ctx.Image(canvas, area, portrait);
     }
 
-    private void Paint(Sketch s, int width, int height, Theme theme, double time, Rgb paper)
+    private void Paint(Sketch s, int width, int height, SceneContext ctx, int? loopPose = null)
     {
+        var theme = ctx.ArtTheme;
+        var time = ctx.Time;
         var surface = s.Surface;
-        var t = (float)time;
+        // A pose missed during navigation may first be drawn several cycles
+        // later. Sample it at its own phase so it still joins its neighbors.
+        var t = loopPose is { } iPose ? iPose * TossPeriod / Poses : (float)time;
+        var phase = t * (MathF.Tau / TossPeriod);
         var dt = (float)Math.Clamp(time - previous, 0, 0.1);
         previous = time;
         if (!ReferenceEquals(Screen, lastScreen))
@@ -114,7 +143,7 @@ internal sealed class Avatar
         var secondary = theme.Secondary.ToVector();
         var accent = theme.Accent.ToVector();
         var ink = theme.Background.ToVector() * 0.8f;
-        var background = paper.ToVector();
+        var background = theme.Panel.ToVector();
 
         // Backdrop: soft vertical falloff, twinkles and a floor.
         for (var py = 0; py < height; py++)
@@ -127,31 +156,33 @@ internal sealed class Avatar
         {
             var sx = X(4 + Hash(i * 13) * 56);
             var sy = Y(2 + Hash(i * 29) * 14);
-            var twinkle = MathF.Pow(MathF.Max(0, MathF.Sin(t * (0.8f + Hash(i) * 0.9f) + i * 2.1f)), 6);
+            var lightTime = Mood == Mood.Done ? phase : t * (0.8f + Hash(i) * 0.9f);
+            var twinkle = MathF.Pow(MathF.Max(0, MathF.Sin(lightTime + i * 2.1f)), 6);
             surface.Glow(sx, sy, Vector3.Lerp(secondary, White, 0.4f), L(0.7f), 0.08f + twinkle * 0.5f);
         }
         s.Ellipse(X(33), Y(47.5f), L(29), L(3.2f), background * 0.72f, 0.9f);
 
         // The TV and what's on it.
-        var screenColor = DrawTelevision(s, X, Y, L, theme, t, (float)(time - screenChangedAt));
+        var screenColor = DrawTelevision(s, X, Y, L, theme, t, ctx.Snapshot ? 1 : (float)(time - screenChangedAt));
         var screenCenter = new Vector2(X(15), Y(28));
         surface.Glow(screenCenter.X + L(6), screenCenter.Y, screenColor, L(15), 0.10f);
 
         // The critter.
         var jump = (float)Math.Clamp((time - JumpAt) / 0.55, 0, 1);
         var hop = jump is > 0 and < 1 ? -MathF.Sin(jump * MathF.PI) * 7 : 0;
-        var bob = MathF.Sin(t * (Mood == Mood.Eager || Excited ? 6.5f : 2.2f)) * (Mood == Mood.Eager || Excited ? 0.9f : 0.5f) + hop;
+        var eager = Mood == Mood.Eager || Excited;
+        var bob = MathF.Sin(Mood == Mood.Done ? phase : t * (eager ? 6.5f : 2.2f)) * (eager ? 0.9f : 0.5f) + hop;
         var cx = 44f;
         var cy = 31f + bob;
 
         s.Ellipse(X(38), Y(45.2f + Math.Min(0, hop) * 0.15f), L(3.4f), L(1.9f), Vector3.Lerp(secondary, ink, 0.35f));
         s.Ellipse(X(50), Y(45.2f + Math.Min(0, hop) * 0.15f), L(3.4f), L(1.9f), Vector3.Lerp(secondary, ink, 0.35f));
-        var tipGlow = Mood is Mood.Thinking or Mood.Tuning ? (MathF.Sin(t * 12) + 1) / 2 : (MathF.Sin(t * 2.5f) + 1) / 2;
-        foreach (var (baseX, tipX, phase) in new[] { (40f, 36.5f, 0f), (48f, 51.5f, 1.7f) })
+        var tipGlow = (MathF.Sin(Mood is Mood.Thinking or Mood.Tuning ? t * 12 : phase) + 1) / 2;
+        foreach (var (baseX, tipX, offset) in new[] { (40f, 36.5f, 0f), (48f, 51.5f, 1.7f) })
         {
-            var sway = MathF.Sin(t * 2.4f + phase) * 0.8f;
+            var sway = MathF.Sin(phase + offset) * 0.8f;
             s.Capsule(X(baseX), Y(cy - 12), X(tipX + sway), Y(cy - 20.5f), L(0.55f), Vector3.Lerp(secondary, ink, 0.25f));
-            var lit = Mood == Mood.Thinking && phase > 0 ? 1 - tipGlow : tipGlow;
+            var lit = Mood == Mood.Thinking && offset > 0 ? 1 - tipGlow : tipGlow;
             s.Circle(X(tipX + sway), Y(cy - 20.5f), L(1.35f), Vector3.Lerp(accent, White, 0.25f + 0.3f * lit));
             surface.Glow(X(tipX + sway), Y(cy - 20.5f), accent, L(2.6f), 0.12f + 0.25f * lit);
         }
@@ -169,7 +200,7 @@ internal sealed class Avatar
         s.Ellipse(X(cx + 8.5f), Y(cy + 0.4f), L(2.2f), L(1.3f), accent, 0.38f);
 
         DrawFace(s, X, Y, L, cx, cy, t, dt, ink);
-        DrawAccessories(s, X, Y, L, cx, cy, t, ink, accent, primary);
+        DrawAccessories(s, X, Y, L, cx, cy, t, (float)(time - MoodSince), ink, accent, primary);
         if (Mood is Mood.Watching or Mood.Thinking or Mood.Done)
             DrawPopcorn(s, X, Y, L, cx, cy, t);
         if (Mood == Mood.Thinking)
@@ -238,10 +269,10 @@ internal sealed class Avatar
                     color = color * 0.45f + new Vector3(band * 0.55f);
                 }
                 else if (Mood == Mood.Done)
-                    color = Vector3.Lerp(color, theme.Spectrum(u * 0.5 + t * 0.1).ToVector(), 0.25f);
+                    color = Vector3.Lerp(color, theme.Spectrum(u * 0.5 + t / TossPeriod).ToVector(), 0.25f);
             }
             else if (Mood is Mood.Watching or Mood.Thinking or Mood.Done)
-                color = theme.Spectrum(u * 0.6 + v * 0.2 + t * 0.08).ToVector() * 0.85f;
+                color = theme.Spectrum(u * 0.6 + v * 0.2 + (Mood == Mood.Done ? t / TossPeriod : t * 0.08)).ToVector() * 0.85f;
             else
             {
                 // Standby: a pulsing play button on a dark screen.
@@ -327,7 +358,7 @@ internal sealed class Avatar
     }
 
     private void DrawAccessories(Sketch s, Func<float, float> X, Func<float, float> Y, Func<float, float> L,
-        float cx, float cy, float t, Vector3 ink, Vector3 accent, Vector3 primary)
+        float cx, float cy, float t, float sinceMood, Vector3 ink, Vector3 accent, Vector3 primary)
     {
         var ey = cy - 5;
         if (Mood is Mood.Watching or Mood.Thinking)
@@ -340,7 +371,7 @@ internal sealed class Avatar
         if (Mood == Mood.Done)
         {
             // Deal with it: the shades slide down and land with a little bounce.
-            var p = Math.Clamp((t - (float)MoodSince) / ShadesDuration, 0, 1);
+            var p = Math.Clamp(sinceMood / ShadesDuration, 0, 1);
             var drop = p < 1 ? -14 * MathF.Pow(1 - p, 2) + MathF.Sin(p * MathF.PI * 3) * (1 - p) * 1.5f : 0;
             var y = ey + drop;
             // Small block portraits average pairs of scanlines. Snap the shade edges
@@ -352,7 +383,7 @@ internal sealed class Avatar
             s.Capsule(X(cx - 10), Lens(y - 1.6f), X(cx + 10), Lens(y - 1.6f), MathF.Max(.75f, L(.6f)), ink);
             s.RoundRect(X(cx - 9.2f), Lens(y - 2.4f), X(cx - gap), Lens(y + 2.6f), L(1.2f), black);
             s.RoundRect(X(cx + gap), Lens(y - 2.4f), X(cx + 9.2f), Lens(y + 2.6f), L(1.2f), black);
-            var glint = (t * 0.7f) % 2.2f - 0.6f;
+            var glint = t % TossPeriod * (2.2f / TossPeriod) - 0.6f;
             if (glint is > 0 and < 1)
             {
                 s.Capsule(X(cx - 8 + glint * 6), Y(y + 1.5f), X(cx - 6 + glint * 6), Y(y - 1.5f), L(0.35f), Vector3.One, 0.8f);
@@ -417,14 +448,15 @@ internal sealed class Avatar
         }
     }
 
+    private static readonly Vector3[] ColorBars =
+    [
+        new(0.75f, 0.75f, 0.75f), new(0.75f, 0.75f, 0f), new(0f, 0.75f, 0.75f), new(0f, 0.75f, 0f),
+        new(0.75f, 0f, 0.75f), new(0.75f, 0f, 0f), new(0f, 0f, 0.75f)
+    ];
+
     private static Vector3 Bars(float u, float v, float t)
     {
-        Vector3[] bars =
-        [
-            new(0.75f, 0.75f, 0.75f), new(0.75f, 0.75f, 0f), new(0f, 0.75f, 0.75f), new(0f, 0.75f, 0f),
-            new(0.75f, 0f, 0.75f), new(0.75f, 0f, 0f), new(0f, 0f, 0.75f)
-        ];
-        var color = v < 0.72f ? bars[Math.Clamp((int)(u * 7), 0, 6)] : new Vector3(0.08f + (u > 0.5f ? 0.1f : 0));
+        var color = v < 0.72f ? ColorBars[Math.Clamp((int)(u * 7), 0, 6)] : new Vector3(0.08f + (u > 0.5f ? 0.1f : 0));
         var flicker = 0.85f + 0.15f * Hash((int)(t * 20));
         return color * flicker;
     }
